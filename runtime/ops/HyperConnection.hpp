@@ -13,6 +13,7 @@
 #include "ops/Normalization.hpp"
 #include "ops/RowCopy.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 
@@ -82,6 +83,11 @@ struct HyperConnection final {
   static void addLoopEntry(metal::CommandGraph &graph, const HyperLoopEntry &entry, HyperShape shape, uint32_t rows);
   static void addLoopMixer(metal::CommandGraph &graph, metal::MetalBuffer streams, metal::MetalBuffer delta,
                            metal::MetalBuffer kappa, metal::MetalBuffer gamma, HyperShape shape, uint32_t rows);
+  // A looped Qwen4's pullback of its last pass: streams + c (streams -
+  // exits), c each stream's coefficient, exits the pass before's exit.
+  static void addLoopPullback(metal::CommandGraph &graph, metal::MetalBuffer streams, metal::MetalBuffer exits,
+                              const std::array<float, HYPER_CONNECTION_MAXIMUM_STREAMS> &coefficients,
+                              HyperShape shape, uint32_t rows);
 };
 
 } // namespace splash::ops

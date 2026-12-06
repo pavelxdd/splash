@@ -287,6 +287,7 @@ bool Qwen4ExpTarget::loops(uint32_t index) const {
   const LayerLoop loop = weights_.layout.loop();
   const uint32_t layer = loop.weightLayer(index);
   const auto &mixers = weights_.loop->mixers;
+  if (layer == loop.end) return weights_.layout.pullsBack();
   return loop.isLoopLayer(layer) &&
          (layer == loop.first ||
           (loop.pass(index) && std::ranges::find(mixers, layer, &Qwen4LoopMixer::layer) != mixers.end()));
@@ -300,6 +301,12 @@ void Qwen4ExpTarget::addLoop(PrefillStep &step, uint32_t index) const {
   const Qwen4LoopWeights &adapter = *weights_.loop;
   const ops::HyperShape hs = hyperShape(geometry_);
   const uint32_t width = geometry_.streamWidth();
+  // The first layer after the loop, where loopExit holds the exit of the
+  // pass before the last.
+  if (layer == loop.end) {
+    ops::HyperConnection::addLoopPullback(step.graph, h.streams, h.loopExit, weights_.layout.loopPullback, hs, rows);
+    return;
+  }
   // The fp32 streams copied bit for bit, two bf16 words a value.
   if (pass == 0) {
     if (layer == loop.first)

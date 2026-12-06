@@ -1036,6 +1036,26 @@ after the PLE layer, is refused, as is any tensor the steps do not read and a
 target of another family. Without `--loop-adapter` nothing of the loop runs or
 is allocated: Qwen4-35B-A3B serves as before.
 
+`--loop-pullback b2plus` runs a two-pass adapter (`mlx/default_t2`) as the
+[B2+ notes](https://github.com/HanaLLM/looped-qwen4-b2plus-notes) (MIT) do:
+once a token, before layer 28, each of the four streams moves back along its
+change over the second pass, `h2 + c (h2 - h1)` with `h1` the first pass's exit.
+`c` = -0.235578, -0.250285, -0.257352 and -0.053786 is the release v2.2's: the
+least-squares fit of `mlx/default_t3`'s third-pass exit from
+`mlx/default_t2`'s first two, over 53K tokens of 32 of the looped model's own
+answers in English, Russian, Japanese and Chinese, code and math, whose other
+half the fit to one half brought 6-7% closer to the third pass on the first
+three streams and 2% on the fourth. The notes' coefficients, fit to v1.0, took
+a v2.2 fourth stream 12% further from it; `--loop-pullback b2plus-v1` runs
+them, -0.380894, -0.435584, -0.400372 and -0.216942, for v1.0's
+`mlx/default_t2` (the repository's revision `032eebca`). Neither checks which
+release's adapter it is given. On their CUDA GGUF runs of v1.0, two
+passes so pulled back answered about as three do (AIME 2025 28 of 30, as three
+passes) in about 30% less time; Splash has not measured it. It adds one elementwise
+dispatch a step and no weights. A pullback counts in the model's identity, so
+the same adapter without it reuses none of its cached prefixes; an adapter of
+another number of passes is refused.
+
 ## Vision
 
 Vision comes from the target repository: MLX's `vision_tower.*` tensors (or

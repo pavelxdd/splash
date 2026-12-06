@@ -66,3 +66,14 @@ struct HyperStreamMeanParams {
 
 static_assert(sizeof(HyperStreamMeanParams) == 24,
               "hyper-connection stream mean parameters are 24 bytes on both sides");
+
+// A looped Qwen4's pullback (loop_adapter_pullback) of `rows` rows of
+// HYPER_CONNECTION_MAXIMUM_STREAMS streams of `hidden` values: each stream's
+// coefficient.
+struct HyperLoopPullbackParams {
+  uint32_t rows;
+  uint32_t hidden;
+  float coefficients[HYPER_CONNECTION_MAXIMUM_STREAMS];
+};
+
+static_assert(sizeof(HyperLoopPullbackParams) == 24, "loop pullback parameters are 24 bytes on both sides");

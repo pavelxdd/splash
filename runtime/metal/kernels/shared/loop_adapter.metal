@@ -107,3 +107,19 @@ inline void loop_mixer_row(device float *streams, device const float *delta, dev
 HYPER_CONNECTION_NORM_WIDTHS(LOOP_ADAPTER_KERNELS)
 
 #undef LOOP_ADAPTER_KERNELS
+
+// streams = streams + c (streams - exits), c the stream's coefficient: the
+// loop's last pass pulled back along its change from the pass before's exit.
+kernel void loop_adapter_pullback(device float *streams [[buffer(0)]], device const float *exits [[buffer(1)]],
+                                  constant HyperLoopPullbackParams &p [[buffer(2)]],
+                                  uint2 group [[threadgroup_position_in_grid]],
+                                  uint tid [[thread_index_in_threadgroup]]) {
+  const uint row = group.x, d = group.y * kRowThreads + tid;
+  if (row >= p.rows || d >= p.hidden) return;
+  const ulong base = ulong(row) * kStreams * p.hidden + d;
+  for (uint s = 0; s < kStreams; ++s) {
+    const ulong i = base + s * p.hidden;
+    const float x = streams[i];
+    streams[i] = x + p.coefficients[s] * (x - exits[i]);
+  }
+}

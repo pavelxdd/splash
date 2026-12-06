@@ -81,6 +81,40 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+Looped Qwen4 B2+ notes (https://github.com/HanaLLM/looped-qwen4-b2plus-notes)
+
+The b2plus loop pullback in runtime/model/ModelDescriptor.mm and the rule
+runtime/metal/kernels/shared/loop_adapter.metal applies its coefficients by
+follow the notes' E_stream_t2 (README.md, b2plus_e_stream_t2.patch); the
+coefficients are the notes' least-squares fit, made again for the v2.2 adapter.
+The b2plus-v1 pullback's coefficients are the notes' own, fit to v1.0.
+
+MIT License
+
+Copyright (c) 2026 (Experimental Notes, Evaluation Queries, and Analysis)
+
+For Strata-derived code and patches (including b2plus_e_stream_t2.patch,
+derived from https://github.com/Niko1221/Strata):
+Copyright (c) 2026 Niko1221 and the Strata contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 markdown-it 15.0.2 (https://github.com/markdown-it/markdown-it)
 
 The chat page uses the vendored browser bundle in

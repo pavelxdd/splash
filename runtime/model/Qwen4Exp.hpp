@@ -31,6 +31,7 @@
 #include "ops/MoE.hpp"
 #include "ops/Normalization.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -72,6 +73,11 @@ struct Qwen4ExpLayout final : QwenHybridLayout {
   uint32_t loopEndLayer = 0;
   uint32_t loopPasses = 1;
   uint64_t loopMixerLayers = 0;
+  // The loop's pullback (withLoopAdapter's preset): before the first layer
+  // after the loop, each stream moves by its coefficient times its change
+  // over the last pass, streams + c (streams - the pass before's exit);
+  // all zero, none.
+  std::array<float, HYPER_CONNECTION_MAXIMUM_STREAMS> loopPullback{};
 
   // Qwen3.8-Flash-Next's, its first family (kFamilies).
   constexpr Qwen4ExpLayout()
@@ -122,6 +128,9 @@ struct Qwen4ExpLayout final : QwenHybridLayout {
   bool operator==(const Qwen4ExpLayout &) const = default;
 
   [[nodiscard]] constexpr bool looped() const noexcept { return loopPasses > 1; }
+  [[nodiscard]] constexpr bool pullsBack() const noexcept {
+    return std::ranges::any_of(loopPullback, [](float c) { return c != 0.0F; });
+  }
   [[nodiscard]] constexpr uint32_t weightLayers() const noexcept {
     return layers - (loopPasses - 1) * (loopEndLayer - loopFirstLayer);
   }
@@ -157,6 +166,7 @@ struct Qwen4ExpLayout final : QwenHybridLayout {
     base.loopFirstLayer = base.loopEndLayer = 0;
     base.loopPasses = 1;
     base.loopMixerLayers = 0;
+    base.loopPullback = {};
     return base;
   }
 };

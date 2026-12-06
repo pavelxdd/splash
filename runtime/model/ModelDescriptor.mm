@@ -14,6 +14,7 @@
 #import <Foundation/Foundation.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -1076,6 +1077,7 @@ bool ModelDescriptor::valid() const noexcept {
   // A loop adapter's folder exactly with a looped target (withLoopAdapter).
   const auto *qwen4 = std::get_if<Qwen4ExpLayout>(&target);
   if (loopAdapter.has_value() != (qwen4 && qwen4->looped())) return false;
+  if (qwen4 && qwen4->pullsBack() && !qwen4->looped()) return false;
   if (name.empty() || targetSource == TargetSource{} || visionSource == VisionSource{} ||
       !capabilities.vocabularySize ||
       !capabilities.maximumContextTokens ||
@@ -1129,7 +1131,29 @@ ModelDescriptor servedFor(ModelDescriptor model, uint32_t contextTokens) {
   return model;
 }
 
-ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::path &adapter) {
+namespace {
+
+// A loop pullback withLoopAdapter takes by name (Qwen4ExpLayout::loopPullback):
+// its coefficients a stream and the passes of the adapters they were fit to.
+struct LoopPullback final {
+  std::string_view name;
+  uint32_t passes = 0;
+  std::array<float, HYPER_CONNECTION_MAXIMUM_STREAMS> coefficients{};
+};
+
+// b2plus: Looped-Qwen4-35B-A3B v2.2's mlx/default_t2 carried toward
+// mlx/default_t3, each stream's coefficient the least-squares fit of
+// default_t3's third-pass exit from default_t2's two. b2plus-v1: the B2+
+// notes' coefficients, fit the same way to the v1.0 release's adapters.
+constexpr std::array kLoopPullbacks{
+    LoopPullback{"b2plus", 2, {-0.235578F, -0.250285F, -0.257352F, -0.053786F}},
+    LoopPullback{"b2plus-v1", 2, {-0.380894F, -0.435584F, -0.400372F, -0.216942F}},
+};
+
+} // namespace
+
+ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::path &adapter,
+                                std::string_view pullback) {
   @autoreleasepool {
     const auto *target = std::get_if<Qwen4ExpLayout>(&model.target);
     if (!target || !target->hyperConnected())
@@ -1166,14 +1190,29 @@ ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::pa
       throw std::invalid_argument("the loop adapter's loop does not fit " + std::string(target->family) +
                                   ": whole periods of its attention layers after its PLE layer, its mixers inside, "
                                   "at least two passes");
-    const Qwen4ExpLayout looped = target->withLoop(first, end, passes, mixers);
+    Qwen4ExpLayout looped = target->withLoop(first, end, passes, mixers);
+    // What the loop computes past its weights, which the images and caches
+    // made from them count; nothing without a pullback.
+    std::string pullbackIdentity;
+    if (!pullback.empty()) {
+      const auto preset = std::ranges::find(kLoopPullbacks, pullback, &LoopPullback::name);
+      if (preset == kLoopPullbacks.end())
+        throw std::invalid_argument("no loop pullback is named " + std::string(pullback));
+      if (preset->passes != passes)
+        throw std::invalid_argument("the loop pullback " + std::string(pullback) + " is for an adapter of " +
+                                    std::to_string(preset->passes) + " passes, not " + std::to_string(passes));
+      looped.loopPullback = preset->coefficients;
+      pullbackIdentity = "\nloop pullback";
+      for (const float c : preset->coefficients) pullbackIdentity += " " + std::to_string(c);
+    }
     // The draft reads each layer's last pass, whose rows the layers after it read.
     for (uint32_t index = 0; index < model.draft.targetLayerCount; ++index)
       model.draft.targetLayers[index] = looped.loop().lastApplication(model.draft.targetLayers[index]);
     model.target = looped;
     model.targetKvLayout = looped.kvLayout();
     model.stateLayout.target = looped.gdnStateLayout();
-    model.sourceIdentity = weightDigest(model.sourceIdentity + "\n" + manifestDigest + "\n" + weightsDigest);
+    model.sourceIdentity =
+        weightDigest(model.sourceIdentity + "\n" + manifestDigest + "\n" + weightsDigest + pullbackIdentity);
     model.loopAdapter = adapter;
     if (!model.valid()) throw std::invalid_argument("the looped model is invalid");
     return model;

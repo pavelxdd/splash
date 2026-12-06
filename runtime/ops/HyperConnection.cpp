@@ -3,6 +3,7 @@
 #include "metal/abi/HyperConnection.h"
 #include "ops/BufferExtent.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -169,6 +170,20 @@ void HyperConnection::addLoopMixer(metal::CommandGraph &graph, metal::MetalBuffe
   graph.add("loop_adapter_mixer_" + std::to_string(shape.hidden),
             {std::move(streams), std::move(delta), std::move(kappa), std::move(gamma)}, hyperParams(shape, rows),
             {rows, 1, 1}, {kThreads, 1, 1});
+}
+
+void HyperConnection::addLoopPullback(metal::CommandGraph &graph, metal::MetalBuffer streams,
+                                      metal::MetalBuffer exits,
+                                      const std::array<float, HYPER_CONNECTION_MAXIMUM_STREAMS> &coefficients,
+                                      HyperShape shape, uint32_t rows) {
+  requireShape(shape);
+  if (shape.streams != HYPER_CONNECTION_MAXIMUM_STREAMS) throw std::invalid_argument("no loop pullback for the shape");
+  requireBytes(streams, streamBytes(shape, rows), "loop pullback streams");
+  requireBytes(exits, streamBytes(shape, rows), "loop pullback exits");
+  HyperLoopPullbackParams params{rows, shape.hidden, {}};
+  std::ranges::copy(coefficients, params.coefficients);
+  graph.add("loop_adapter_pullback", {std::move(streams), std::move(exits)}, params,
+            {rows, groups(shape.hidden), 1}, {kThreads, 1, 1});
 }
 
 } // namespace splash::ops

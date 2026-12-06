@@ -133,7 +133,8 @@ private:
   // A looped layout's adapter steps before layer application `index`
   // (model/Qwen4Loop.hpp), a function of the application alone: the loop's
   // first application keeps the streams as the anchor; in a pass after the
-  // first, its first layer's runs the entry and a mixer layer's its mixer.
+  // first, its first layer's runs the entry and a mixer layer's its mixer;
+  // with a pullback, the first layer after the loop runs it.
   void addLoop(PrefillStep &step, uint32_t index) const;
   // Whether addLoop adds steps before application `index`, which read and
   // write the streams.

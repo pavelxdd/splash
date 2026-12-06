@@ -1324,12 +1324,12 @@ void testLoopAdapter(const std::filesystem::path &fixtures) {
       R"({"version":1,"model":"community/qwen4","target_format":"mlx-affine","vision_format":"none"})",
       text(family / "mlx-config.json"), text(family / "draft" / "config.json")});
   const test::TemporaryDirectory adapter("splash-loop-adapter");
-  const auto withManifest = [&](std::string_view from, std::string_view to) {
+  const auto withManifest = [&](std::string_view from, std::string_view to, std::string_view pullback = {}) {
     std::string manifest(kLoopManifest);
     if (!from.empty()) manifest.replace(manifest.find(from), from.size(), to);
     test::writeFile(adapter.path() / "loop_adapter_mlx.json", manifest);
     test::writeFile(adapter.path() / "loop_adapter_mlx.safetensors", "weights");
-    return model::withLoopAdapter(base, adapter.path());
+    return model::withLoopAdapter(base, adapter.path(), pullback);
   };
   const model::ModelDescriptor looped = withManifest("", "");
   const auto &layout = std::get<model::Qwen4ExpLayout>(looped.target);
@@ -1360,6 +1360,30 @@ void testLoopAdapter(const std::filesystem::path &fixtures) {
             "a loop adapter manifest with " + std::string(to) + " was accepted");
   rejects([&] { static_cast<void>(model::withLoopAdapter(looped, adapter.path())); }, "does not fit",
           "a loop adapter over a looped target was accepted");
+  // b2plus pulls a two-pass adapter's last pass back by its four streams'
+  // coefficients, which the source identity counts; an adapter of three
+  // passes, and a name Splash does not know, are refused.
+  const model::ModelDescriptor twoPasses = withManifest(R"("num_passes": 3)", R"("num_passes": 2)");
+  const model::ModelDescriptor pulled = withManifest(R"("num_passes": 3)", R"("num_passes": 2)", "b2plus");
+  const auto &pulledLayout = std::get<model::Qwen4ExpLayout>(pulled.target);
+  constexpr std::array<float, 4> b2plus{-0.235578F, -0.250285F, -0.257352F, -0.053786F};
+  require(pulled.valid() && pulledLayout.layers == 56 && pulledLayout.loopPullback == b2plus &&
+              !std::get<model::Qwen4ExpLayout>(twoPasses.target).pullsBack() &&
+              pulledLayout.weightLayout() == model::kQwen4_35BLayout &&
+              pulled.targetKvLayout == twoPasses.targetKvLayout && pulled.sourceIdentity != twoPasses.sourceIdentity,
+          "b2plus over a two-pass adapter made another descriptor");
+  // b2plus-v1 is the notes' coefficients for the v1.0 release, another identity than b2plus's.
+  const model::ModelDescriptor pulledV1 = withManifest(R"("num_passes": 3)", R"("num_passes": 2)", "b2plus-v1");
+  constexpr std::array<float, 4> b2plusV1{-0.380894F, -0.435584F, -0.400372F, -0.216942F};
+  require(std::get<model::Qwen4ExpLayout>(pulledV1.target).loopPullback == b2plusV1 &&
+              pulledV1.sourceIdentity != pulled.sourceIdentity && pulledV1.sourceIdentity != twoPasses.sourceIdentity,
+          "b2plus-v1 over a two-pass adapter made another descriptor");
+  rejects([&] { static_cast<void>(withManifest("", "", "b2plus")); }, "is for an adapter of 2 passes, not 3",
+          "b2plus over a three-pass adapter was accepted");
+  rejects([&] { static_cast<void>(withManifest("", "", "b2plus-v1")); }, "is for an adapter of 2 passes, not 3",
+          "b2plus-v1 over a three-pass adapter was accepted");
+  rejects([&] { static_cast<void>(withManifest(R"("num_passes": 3)", R"("num_passes": 2)", "b3plus")); },
+          "no loop pullback is named b3plus", "an unknown loop pullback was accepted");
   const model::ModelDescriptor dense = inspect(mlxModel(fixtures, "qwen3.8-27b"));
   rejects([&] { static_cast<void>(model::withLoopAdapter(dense, adapter.path())); }, "a Qwen4 target alone",
           "a loop adapter over Qwen3.8-27B was accepted");

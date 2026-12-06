@@ -141,6 +141,24 @@ OPTIONS = {
             "looped:mlx/default_t2",
         ),
     ),
+    # A pullback of the adapter's loop, which it needs.
+    "--loop-pullback": (
+        [
+            (
+                ["--loop-pullback=b2plus", f"--loop-adapter={LOOP_ADAPTER}"],
+                "b2plus",
+            ),
+            (
+                ["--loop-pullback=b2plus-v1", f"--loop-adapter={LOOP_ADAPTER}"],
+                "b2plus-v1",
+            ),
+        ],
+        [
+            ["--loop-pullback=b2plus"],
+            ["--loop-pullback=b3plus", f"--loop-adapter={LOOP_ADAPTER}"],
+            ["--loop-pullback=", f"--loop-adapter={LOOP_ADAPTER}"],
+        ],
+    ),
     "--weights": values(
         "--weights",
         {"original": "original", "auto": "auto"},

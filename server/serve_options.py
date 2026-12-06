@@ -1118,6 +1118,21 @@ SERVE_OPTIONS = (
         needs="loops",
     ),
     ServeOption(
+        "--loop-pullback",
+        "requests",
+        dict(
+            choices=("b2plus", "b2plus-v1"),
+            default=None,
+            help="a pullback of the loop's last pass, once before the layers "
+            "after the loop: b2plus carries a two-pass adapter "
+            "(Looped-Qwen4-35B-A3B v2.2's mlx/default_t2) toward its third "
+            "pass, about as good as three passes in about 30%% less time, and "
+            "b2plus-v1 does so for the v1.0 release's mlx/default_t2; needs "
+            "--loop-adapter (default: none)",
+        ),
+        engine=EngineArgument("--loop-pullback"),
+    ),
+    ServeOption(
         "--verify-rows",
         "requests",
         dict(
@@ -1172,6 +1187,8 @@ def check_serve_arguments(parser, args):
     """The checks of the shared options that involve more than one."""
     if args.announce_served_name and not args.served_model_name:
         parser.error("--announce-served-name needs --served-model-name")
+    if args.loop_pullback and args.loop_adapter is None:
+        parser.error("--loop-pullback needs --loop-adapter")
     if args.persistent_cache and args.max_cache_disk == 0:
         parser.error(
             "--persistent-cache needs the SSD cache --max-cache-disk 0 turns off"

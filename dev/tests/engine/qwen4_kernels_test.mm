@@ -555,7 +555,8 @@ void loopAdapterTest(MetalBackend &backend, uint32_t hidden) {
       if (!(std::fabs(got[i] - want[i]) <= 2e-5 * (1.0 + std::fabs(want[i])))) return false;
     return true;
   };
-  bool okEntry = true, okExit = true, okMixer = true, okIdentity = true;
+  bool okEntry = true, okExit = true, okMixer = true, okIdentity = true, okPullback = true;
+  constexpr std::array<float, kStreams> pullback{-0.380894f, -0.435584f, -0.400372f, -0.216942f};
   for (const uint32_t rows : {1u, 7u, 33u}) {
     std::vector<float> exit = randoms(rng, rows * width, 1.5f), anchor = randoms(rng, rows * width, 2.0f);
     std::vector<float> delta = randoms(rng, rows * width, 0.05f), norm = randoms(rng, width, 0.2f);
@@ -566,7 +567,7 @@ void loopAdapterTest(MetalBackend &backend, uint32_t hidden) {
     for (float &v : kappa) v += 1.0f;
     const std::vector<float> gamma = randoms(rng, width, 0.01f);
     const std::vector<double> e = doubles(exit), a = doubles(anchor), d = doubles(delta);
-    std::vector<double> entry(e.size()), mixed(e.size()), normed(e.size());
+    std::vector<double> entry(e.size()), mixed(e.size()), normed(e.size()), pulled(e.size());
     for (uint32_t row = 0; row < rows; ++row)
       for (uint32_t s = 0; s < streams; ++s) {
         const double inverse = 1.0 / rms(e, row, s);
@@ -580,6 +581,8 @@ void loopAdapterTest(MetalBackend &backend, uint32_t hidden) {
           const uint64_t i = uint64_t{row} * width + s * hidden + c, g = s * hidden + c;
           entry[i] = a[i] + state[g] * (normed[i] * stateScale - a[i]) + mix[g] * d[i] * deltaScale;
           mixed[i] = kappa[g] * e[i] + gamma[g] * d[i] * mixScale;
+          // The exit pulled back along its change from the anchor.
+          pulled[i] = e[i] + pullback[s] * (e[i] - a[i]);
         }
       }
     const MetalBuffer entryStreams = upload(backend, exit), exits = scratch(backend, uint64_t{rows} * width * 4);
@@ -593,18 +596,24 @@ void loopAdapterTest(MetalBackend &backend, uint32_t hidden) {
     ops::HyperConnection::addLoopMixer(graph, mixerStreams, deltas, upload(backend, kappa), upload(backend, gamma), shape, rows);
     ops::HyperConnection::addLoopEntry(graph, {identityEntry, identityExits, anchors, deltas, normWeights, zeros, zeros}, shape, rows);
     ops::HyperConnection::addLoopMixer(graph, identityMixer, deltas, ones, zeros, shape, rows);
+    const MetalBuffer pulledStreams = upload(backend, exit), unpulledStreams = upload(backend, exit);
+    ops::HyperConnection::addLoopPullback(graph, pulledStreams, anchors, pullback, shape, rows);
+    ops::HyperConnection::addLoopPullback(graph, unpulledStreams, anchors, {}, shape, rows);
     run(backend, graph);
     const size_t count = size_t{rows} * width;
     okEntry &= close(download<float>(entryStreams, count), entry);
     okExit &= download<float>(exits, count) == exit;
     okMixer &= close(download<float>(mixerStreams, count), mixed);
     okIdentity &= download<float>(identityEntry, count) == anchor && download<float>(identityMixer, count) == exit;
+    okPullback &= close(download<float>(pulledStreams, count), pulled) &&
+                  download<float>(unpulledStreams, count) == exit;
   }
   const std::string at = " at hidden " + std::to_string(hidden);
   check(okEntry, "loop entry: the anchor moved toward the exit's norm plus the RMS-matched delta" + at);
   check(okExit, "loop entry: keeps the pass before's exit bit for bit" + at);
   check(okMixer, "loop mixer: kappa streams plus the RMS-matched delta" + at);
   check(okIdentity, "loop adapter: identity gates give the anchor and the streams bit for bit" + at);
+  check(okPullback, "loop pullback: each stream moved by its coefficient along its change, zero ones bit for bit" + at);
 }
 
 // A mix's up projection that fuses the stream average as its epilogue

@@ -342,6 +342,8 @@ void testRefusals() {
           "--persistent-cache requires an SSD cache, which MAX_CACHE_DISK_BYTES 0 turns off");
   refuses({"auto", "auto", "5368709120", "--cache-dir", "/srv/cache"},
           "--cache-dir requires --persistent-cache on");
+  refuses({"auto", "auto", "--loop-pullback", "b2plus"}, "--loop-pullback requires --loop-adapter");
+  refuses({"auto", "auto", "--loop-pullback"}, "--loop-pullback requires a pullback's name");
   refuses({"auto", "auto", "5368709120", "--persistent-cache", "on", "--cache-dir", ""},
           "--cache-dir requires a directory");
   refuses({"auto", "auto", "5G"},
