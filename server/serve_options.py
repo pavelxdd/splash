@@ -263,6 +263,15 @@ def parse_loop_adapter(value):
     )
 
 
+def parse_lm_head_lora(value):
+    path = Path(value).expanduser().absolute()
+    if not value.strip() or not (path / "adapter_config.json").is_file():
+        raise argparse.ArgumentTypeError(
+            "must name a PEFT adapter's folder holding adapter_config.json"
+        )
+    return path
+
+
 def parse_chat_template_file(value):
     if not value.strip():
         raise argparse.ArgumentTypeError("must name a Jinja chat template file")
@@ -1131,6 +1140,21 @@ SERVE_OPTIONS = (
             "--loop-adapter (default: none)",
         ),
         engine=EngineArgument("--loop-pullback"),
+    ),
+    ServeOption(
+        "--lm-head-lora",
+        "requests",
+        dict(
+            type=parse_lm_head_lora,
+            default=None,
+            metavar="DIRECTORY",
+            help="a PEFT LoRA adapter of the target's head alone (lm_head), "
+            "such as LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA's peft "
+            "folder, which updates every logit the target selects, samples "
+            "or scores from; the draft keeps the head without it "
+            "(default: none)",
+        ),
+        engine=EngineArgument("--lm-head-lora"),
     ),
     ServeOption(
         "--verify-rows",

@@ -9,6 +9,8 @@
 #include "model/SsdReaders.hpp"
 #include "model/GgufImage.hpp"
 #include "model/GgufImageLayout.hpp"
+#include "model/HeadLoraFiles.hpp"
+#include "model/QwenTarget.hpp"
 #include "model/GgufPreparation.hpp"
 #include "model/ModelFactory.hpp"
 #include "model/ModelSizing.hpp"
@@ -1732,6 +1734,40 @@ void testSyntheticLoopAdapter(MetalBackend &backend, const std::filesystem::path
             "a loop adapter of rank 12 loaded");
 }
 
+// A head's LoRA adapter (model/HeadLoraFiles.hpp) loads its A and B as
+// stored, bit for bit, beside the target's files, with its rank and scale.
+void testSyntheticHeadLora(MetalBackend &backend, const std::filesystem::path &root) {
+    constexpr uint64_t rank = 5, hidden = 128, vocabulary = 300;
+    const auto bytes = [](uint64_t count, uint8_t seed) {
+        std::vector<uint8_t> data(count * 2);
+        for (uint64_t i = 0; i < data.size(); ++i) data[i] = static_cast<uint8_t>(i * 31 + seed);
+        return data;
+    };
+    const std::vector<uint8_t> down = bytes(rank * hidden, 1), up = bytes(vocabulary * rank, 7);
+    splash::test::writeSyntheticShard(root / "adapter_model.safetensors",
+                                      {{"base_model.model.lm_head.lora_B.weight", "BF16", {vocabulary, rank}, up},
+                                       {"base_model.model.lm_head.lora_A.weight", "BF16", {rank, hidden}, down}});
+    const splash::model::HeadLoraAdapter adapter{root, rank, 0.5f};
+    require(splash::model::headLoraImageBytes(root, vocabulary, hidden, rank) >= down.size() + up.size(),
+            "a head LoRA image holds less than its A and B");
+    splash::model::WeightImages images(backend, "sources");
+    splash::model::QwenTargetWeightsBase weights;
+    weights.files.resize(1);
+    splash::model::loadHeadLora(backend, images, adapter, vocabulary, hidden, weights);
+    const auto holds = [](const MetalBuffer &buffer, const std::vector<uint8_t> &data) {
+        return buffer.sizeBytes() >= data.size() && std::memcmp(buffer.contents(), data.data(), data.size()) == 0;
+    };
+    require(weights.headLora.rank == rank && weights.headLora.scale == 0.5f && holds(weights.headLora.down, down) &&
+                holds(weights.headLora.up, up) && weights.files.size() == 2,
+            "a head LoRA adapter did not load its A and B as stored beside the target's files");
+    rejects(
+        [&] {
+            splash::model::QwenTargetWeightsBase other;
+            splash::model::loadHeadLora(backend, images, adapter, vocabulary + 1, hidden, other);
+        },
+        "is not [301, 5]", "a head LoRA adapter of another vocabulary loaded");
+}
+
 // The same tensors as mlx-community's and unsloth's Qwen4-35B-A3B MLX
 // conversions lay them out: mlx-lm's names (model.*, lm_head); each
 // injecting mix's injection rows after its down projection's in
@@ -1921,6 +1957,7 @@ int main(int argc, const char *argv[]) {
         testSyntheticFlashNext(production, temporary.path() / "flash-next");
         testSyntheticQwen4MlxCommunity(production, temporary.path() / "qwen4-mlx-community");
         testSyntheticLoopAdapter(production, temporary.path() / "loop-adapter");
+        testSyntheticHeadLora(production, temporary.path() / "head-lora");
         for (const auto checkpoint : {splash::test::FloatCheckpoint::ModelOptimizer,
                                       splash::test::FloatCheckpoint::CompressedTensors}) {
             const std::string at = checkpoint == splash::test::FloatCheckpoint::ModelOptimizer ? "model-optimizer"

@@ -46,6 +46,15 @@ template <class Use> constexpr void forEachFamily(Use use) {
 enum class TargetSource : uint8_t { Safetensors = 1, Gguf };
 enum class VisionSource : uint8_t { Safetensors = 1, Gguf, None };
 
+// A PEFT LoRA adapter of the target's head alone (model/HeadLoraFiles.hpp):
+// its folder, its rank and the scale its update is multiplied by, its alpha
+// over its rank (over the rank's square root under rsLoRA).
+struct HeadLoraAdapter final {
+  std::filesystem::path directory;
+  uint32_t rank = 0;
+  float scale = 0.0f;
+};
+
 // A model's metadata, validated before its weight buffers are loaded. The
 // engine consumes capabilities; model loading consumes the concrete layouts.
 struct ModelDescriptor final {
@@ -70,6 +79,9 @@ struct ModelDescriptor final {
   // The folder of a looped Qwen4's adapter (withLoopAdapter), whose loop its
   // target's layout runs.
   std::optional<std::filesystem::path> loopAdapter;
+  // A LoRA adapter of the target's head (withHeadLora), which updates its
+  // logits.
+  std::optional<HeadLoraAdapter> headLora;
 
   // A model installed with --language-only has no vision tower: it loads no
   // vision weights and serves no image requests.
@@ -126,6 +138,13 @@ inspectModelRoot(const std::filesystem::path &root);
 // know or that was fit to another number of passes.
 [[nodiscard]] ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::path &adapter,
                                               std::string_view pullback = {});
+// `model` with the PEFT LoRA adapter of its head in `adapter`
+// (model/HeadLoraFiles.hpp), and a source identity of the adapter's files
+// too. std::invalid_argument for a configuration of other modules than
+// lm_head or of what the update does not apply (DoRA, a bias, patterns,
+// modules saved whole), a rank past ops::HeadLora's, and WeightStoreError
+// for weights that do not match it or the target's head.
+[[nodiscard]] ModelDescriptor withHeadLora(ModelDescriptor model, const std::filesystem::path &adapter);
 
 // What a family's layout gives the options a start takes, which the
 // installer reports to the app (the engine's families command): whether its

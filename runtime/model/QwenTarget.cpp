@@ -447,7 +447,7 @@ void QwenTarget::addHead(metal::CommandGraph &graph, const ops::Linear &linear, 
                          ops::PreparedInput prepared) const {
   const ops::Projection &head = vocabularyProjection();
   if (rows <= ops::kMaximumDecodeTileRows) {
-    linear.add(graph, {.input = std::move(input), .output = logits, .scratch = scratch, .prepared = prepared}, head,
+    linear.add(graph, {.input = input, .output = logits, .scratch = scratch, .prepared = prepared}, head,
                linear.plan(head, rows));
   } else {
     // Each pass's views hold its plan's storage rows, which a step's row
@@ -462,6 +462,9 @@ void QwenTarget::addHead(metal::CommandGraph &graph, const ops::Linear &linear, 
                  head, plan);
     }
   }
+  if (weightsBase_.headLora.rank)
+    ops::HeadLora::add(graph, weightsBase_.headLora, std::move(input), logits, geometry_.hiddenSize,
+                       geometry_.vocabularySize, rows);
   if (geometry_.finishesLogits())
     ops::LogitFinish::add(graph, std::move(logits), geometry_.vocabularySize, rows, geometry_.logitFinish());
 }

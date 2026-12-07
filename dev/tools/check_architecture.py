@@ -457,8 +457,9 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # scales and biases through the file cache while the host has room for them
 # (RuntimeResourcesConfig::pleFileCache). 35,617 adds 6 for serve-native's
 # --loop-pullback, which the model's inspection applies with its loop adapter
-# (model::withLoopAdapter).
-ENGINE_LINE_BUDGET = 35_617
+# (model::withLoopAdapter). 35,623 adds 6 for serve-native's --lm-head-lora,
+# which the model's inspection applies (model::withHeadLora).
+ENGINE_LINE_BUDGET = 35_623
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(

@@ -10,6 +10,7 @@
 //   model-configuration FIXTURES
 
 #include "GgufFixtures.hpp"
+#include "TestCheckpoint.hpp"
 #include "TestChecks.hpp"
 #include "TestDrafts.hpp"
 #include "TestFiles.hpp"
@@ -1389,6 +1390,77 @@ void testLoopAdapter(const std::filesystem::path &fixtures) {
           "a loop adapter over Qwen3.8-27B was accepted");
 }
 
+// LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA's peft/adapter_config.json,
+// as released.
+constexpr std::string_view kHeadLoraConfig =
+    R"({"auto_mapping": null, "base_model_name_or_path": "Qwen/Qwen4-35B-A3B", "bias": "none",)"
+    R"( "fan_in_fan_out": false, "inference_mode": true, "init_lora_weights": true, "lora_alpha": 37,)"
+    R"( "lora_dropout": 0.0, "modules_to_save": null, "peft_type": "LORA", "r": 37, "revision": null,)"
+    R"( "target_modules": ["lm_head"], "task_type": null})";
+
+// A LoRA adapter of Qwen4-35B-A3B's head (withHeadLora): its rank and its
+// scale alpha / r, or alpha / sqrt(r) under rsLoRA, over a looped target
+// too, and a source identity of its files; a configuration of other modules
+// or of what the update does not apply, a rank past the kernel's, and
+// weights of another rank, head or module, are refused.
+void testHeadLora(const std::filesystem::path &fixtures) {
+  const std::filesystem::path family = fixtures / "qwen4-35b-a3b";
+  const model::ModelDescriptor base = inspect(SourceModel{
+      R"({"version":1,"model":"community/qwen4","target_format":"mlx-affine","vision_format":"none"})",
+      text(family / "mlx-config.json"), text(family / "draft" / "config.json")});
+  const test::TemporaryDirectory adapter("splash-head-lora");
+  const auto weights = [&](uint64_t rank, uint64_t vocabulary, bool other = false) {
+    std::vector<test::SyntheticTensor> tensors{{"base_model.model.lm_head.lora_A.weight", "BF16", {rank, 2048}},
+                                               {"base_model.model.lm_head.lora_B.weight", "BF16", {vocabulary, rank}}};
+    if (other) tensors.push_back({"base_model.model.lm_head.lora_magnitude_vector", "BF16", {vocabulary}});
+    test::writeSyntheticShard(adapter.path() / "adapter_model.safetensors", tensors);
+  };
+  const auto withConfig = [&](std::string_view from, std::string_view to) {
+    std::string config(kHeadLoraConfig);
+    if (!from.empty()) config.replace(config.find(from), from.size(), to);
+    test::writeFile(adapter.path() / "adapter_config.json", config);
+    return model::withHeadLora(base, adapter.path());
+  };
+  weights(37, 248320);
+  const model::ModelDescriptor updated = withConfig("", "");
+  require(updated.valid() && updated.headLora && updated.headLora->directory == adapter.path() &&
+              updated.headLora->rank == 37 && updated.headLora->scale == 1.0f &&
+              updated.sourceIdentity != base.sourceIdentity && !base.headLora,
+          "a head LoRA adapter over Qwen4-35B-A3B made another descriptor");
+  const model::ModelDescriptor halved = withConfig(R"("lora_alpha": 37)", R"("lora_alpha": 18.5)");
+  const model::ModelDescriptor stabilized = withConfig(R"("r": 37)", R"("r": 37, "use_rslora": true)");
+  require(halved.headLora->scale == 0.5f && halved.sourceIdentity != updated.sourceIdentity &&
+              std::fabs(stabilized.headLora->scale - std::sqrt(37.0f)) < 1e-5f,
+          "a head LoRA adapter's scale is not alpha / r, or alpha / sqrt(r) under rsLoRA");
+  const test::TemporaryDirectory loop("splash-head-lora-loop");
+  test::writeFile(loop.path() / "loop_adapter_mlx.json", kLoopManifest);
+  test::writeFile(loop.path() / "loop_adapter_mlx.safetensors", "weights");
+  const model::ModelDescriptor looped = model::withLoopAdapter(base, loop.path());
+  test::writeFile(adapter.path() / "adapter_config.json", kHeadLoraConfig);
+  const model::ModelDescriptor both = model::withHeadLora(looped, adapter.path());
+  require(both.valid() && both.loopAdapter && both.headLora && both.sourceIdentity != looped.sourceIdentity,
+          "a head LoRA adapter over a looped target made no descriptor of both");
+  for (const auto &[from, to, error] : std::initializer_list<std::array<std::string_view, 3>>{
+           {R"(["lm_head"])", R"(["lm_head", "q_proj"])", "target_modules must be lm_head alone"},
+           {R"(["lm_head"])", R"("all-linear")", "target_modules must be lm_head alone"},
+           {R"("LORA")", R"("LOHA")", "peft_type mismatch"},
+           {R"("bias": "none")", R"("bias": "all")", "bias must be none"},
+           {R"("r": 37)", R"("r": 37, "use_dora": true)", "use_dora must be false"},
+           {R"("modules_to_save": null)", R"("modules_to_save": ["embed_tokens"])", "modules_to_save must be empty"},
+           {R"("r": 37)", R"("r": 37, "rank_pattern": {"lm_head": 8})", "rank_pattern must be empty"},
+           {R"("lora_alpha": 37)", R"("lora_alpha": 0)", "lora_alpha must be positive"},
+           {R"("r": 37)", R"("r": 65)", "r must be 1 to 64"},
+           {R"("r": 37)", R"("r": 36)", "is not [36, 2048]"}})
+    rejects([&] { static_cast<void>(withConfig(from, to)); }, error,
+            "a head LoRA adapter config with " + std::string(to) + " was accepted");
+  weights(37, 151936);
+  rejects([&] { static_cast<void>(withConfig("", "")); }, "is not [248320, 37]",
+          "head LoRA weights of another vocabulary were accepted");
+  weights(37, 248320, true);
+  rejects([&] { static_cast<void>(withConfig("", "")); }, "another module than lm_head",
+          "head LoRA weights of another tensor were accepted");
+}
+
 int main(int argc, char **argv) {
   try {
     if (argc != 2) throw std::invalid_argument("usage: model-configuration FIXTURES");
@@ -1404,9 +1476,11 @@ int main(int argc, char **argv) {
     testInkling2(argv[1]);
     testNextLayerMix(argv[1]);
     testLoopAdapter(argv[1]);
+    testHeadLora(argv[1]);
     testDraftHeads(argv[1]);
     std::cout << "model configuration: every family, sources, one rule per value, quantization, vision, pruned "
-                 "experts, the installer's check, YaRN, Flint, Inkling-2-Mini, the next layer's mix, loop adapters, draft heads PASS\n";
+                 "experts, the installer's check, YaRN, Flint, Inkling-2-Mini, the next layer's mix, loop adapters, "
+                 "head LoRA adapters, draft heads PASS\n";
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

@@ -1,12 +1,14 @@
 #include "ModelDescriptor.hpp"
 #include "GgufImage.hpp"
 #include "GgufTarget.hpp"
+#include "HeadLoraFiles.hpp"
 #include "SafetensorsImage.hpp"
 #include "SafetensorsTarget.hpp"
 #include "VisionLoader.hpp"
 #include "WeightStore.hpp"
 #include "metal/abi/DraftAttention.h"
 #include "metal/abi/ExecutionGeometry.h"
+#include "metal/abi/HeadLora.h"
 #include "metal/abi/PagedAttention.h"
 #include "metal/abi/Vision.h"
 #include "ops/MoE.hpp"
@@ -1215,6 +1217,48 @@ ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::pa
         weightDigest(model.sourceIdentity + "\n" + manifestDigest + "\n" + weightsDigest + pullbackIdentity);
     model.loopAdapter = adapter;
     if (!model.valid()) throw std::invalid_argument("the looped model is invalid");
+    return model;
+  }
+}
+
+ModelDescriptor withHeadLora(ModelDescriptor model, const std::filesystem::path &adapter) {
+  @autoreleasepool {
+    std::string configDigest;
+    NSDictionary *config = readObject(adapter / kHeadLoraConfig, "head LoRA adapter config", &configDigest);
+    const std::string_view where = "head LoRA adapter";
+    requireEqual(requireString(config, @"peft_type", "head LoRA adapter peft_type"), "LORA", "adapter",
+                 "head LoRA adapter peft_type");
+    // PEFT states its modules as a list of names or one pattern.
+    id modules = config[@"target_modules"];
+    const bool head = [modules isEqual:@"lm_head"] ||
+                      ([modules isKindOfClass:[NSArray class]] && [modules isEqual:@[ @"lm_head" ]]);
+    if (!head) throw std::invalid_argument("head LoRA adapter target_modules must be lm_head alone");
+    if (id bias = stated(config, @"bias"))
+      if (![bias isEqual:@"none"]) throw std::invalid_argument("head LoRA adapter bias must be none");
+    requireStatedBooleans(config, where, {{"fan_in_fan_out", false}, {"use_dora", false}, {"lora_bias", false}});
+    for (NSString *key in @[ @"modules_to_save", @"rank_pattern", @"alpha_pattern", @"trainable_token_indices" ]) {
+      id value = stated(config, key);
+      if (value && !(([value isKindOfClass:[NSDictionary class]] || [value isKindOfClass:[NSArray class]]) &&
+                     [value count] == 0))
+        throw std::invalid_argument("head LoRA adapter " + std::string(key.UTF8String) + " must be empty");
+    }
+    const uint32_t rank = requireWhole(config[@"r"], "head LoRA adapter r");
+    const double alpha = requireNumber(config[@"lora_alpha"], "head LoRA adapter lora_alpha").doubleValue;
+    if (!(alpha > 0)) throw std::invalid_argument("head LoRA adapter lora_alpha must be positive");
+    const bool rsLora = stated(config, @"use_rslora") && requireBoolean(config, @"use_rslora", "head LoRA use_rslora");
+    const auto [vocabulary, hidden] = std::visit(
+        [](const auto &layout) { return std::pair<uint32_t, uint32_t>{layout.vocabularySize, layout.hiddenSize}; },
+        model.target);
+    if (!ops::HeadLora::takes(hidden, rank))
+      throw std::invalid_argument("head LoRA adapter r must be 1 to " + std::to_string(HEAD_LORA_MAXIMUM_RANK));
+    static_cast<void>(headLoraImageBytes(adapter, vocabulary, hidden, rank));
+    const std::string weightsDigest = fileDigest(adapter / kHeadLoraWeights, "head LoRA adapter weights");
+    model.headLora = HeadLoraAdapter{
+        .directory = adapter,
+        .rank = rank,
+        .scale = static_cast<float>(alpha / (rsLora ? std::sqrt(double(rank)) : double(rank)))};
+    model.sourceIdentity =
+        weightDigest(model.sourceIdentity + "\nhead lora\n" + configDigest + "\n" + weightsDigest);
     return model;
   }
 }

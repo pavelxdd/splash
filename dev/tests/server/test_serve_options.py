@@ -23,6 +23,8 @@ PARSERS = ((api.parse_args, SERVER_ARGS), (launcher.parse_args, LAUNCHER_ARGS))
 
 # Looped-Qwen4-35B-A3B's adapter manifest (mlx/default_t3), as released.
 LOOP_ADAPTER = Path(__file__).resolve().parents[1] / "fixtures" / "loop-adapter"
+# LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA's peft/adapter_config.json.
+HEAD_LORA = Path(__file__).resolve().parents[1] / "fixtures" / "head-lora"
 
 
 def values(flag, accepted, refused, repeatable=False):
@@ -158,6 +160,11 @@ OPTIONS = {
             ["--loop-pullback=b3plus", f"--loop-adapter={LOOP_ADAPTER}"],
             ["--loop-pullback=", f"--loop-adapter={LOOP_ADAPTER}"],
         ],
+    ),
+    "--lm-head-lora": values(
+        "--lm-head-lora",
+        {str(HEAD_LORA): HEAD_LORA},
+        ("", " ", str(LOOP_ADAPTER)),
     ),
     "--weights": values(
         "--weights",

@@ -102,13 +102,16 @@ std::filesystem::path requireModelRoot(std::string_view argument) {
 }
 
 // The model `root` holds (model::inspectModelRoot), with its loop adapter
-// and its pullback (model::withLoopAdapter), whose refusal is the root's.
+// and its pullback (model::withLoopAdapter) and its head's LoRA adapter
+// (model::withHeadLora), whose refusal is the root's.
 model::ModelDescriptor inspectModel(const std::filesystem::path &root,
                                     const std::optional<std::filesystem::path> &loopAdapter,
-                                    std::string_view loopPullback) {
+                                    std::string_view loopPullback,
+                                    const std::optional<std::filesystem::path> &headLora) {
   try {
     model::ModelDescriptor model = model::inspectModelRoot(root);
-    return loopAdapter ? model::withLoopAdapter(std::move(model), *loopAdapter, loopPullback) : model;
+    if (loopAdapter) model = model::withLoopAdapter(std::move(model), *loopAdapter, loopPullback);
+    return headLora ? model::withHeadLora(std::move(model), *headLora) : model;
   } catch (const std::exception &error) {
     throw ModelRootError(error.what());
   }
@@ -122,7 +125,7 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
   NativeArguments result;
   // Read once the model's own context is known.
   std::optional<std::string_view> relaunchContext;
-  std::optional<std::filesystem::path> loopAdapter;
+  std::optional<std::filesystem::path> loopAdapter, headLora;
   std::string_view loopPullback;
   int next = 5;
   if (next < argc && !std::string_view(argv[next]).starts_with("--")) {
@@ -222,6 +225,9 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
     } else if (option == "--loop-pullback") {
       if (value.empty()) throw UsageError("--loop-pullback requires a pullback's name");
       loopPullback = value;
+    } else if (option == "--lm-head-lora") {
+      if (value.empty()) throw UsageError("--lm-head-lora requires a directory");
+      headLora = std::filesystem::absolute(std::filesystem::path(value));
     } else {
       throw UsageError("unexpected argument " + std::string(option));
     }
@@ -237,7 +243,7 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
     throw UsageError("--cache-dir requires --persistent-cache on");
   if (!loopPullback.empty() && !loopAdapter) throw UsageError("--loop-pullback requires --loop-adapter");
   result.modelRoot = requireModelRoot(argv[2]);
-  model::ModelDescriptor inspected = inspectModel(result.modelRoot, loopAdapter, loopPullback);
+  model::ModelDescriptor inspected = inspectModel(result.modelRoot, loopAdapter, loopPullback, headLora);
   result.maxContext = parseMaxContext(argv[3]);
   try {
     result.model = model::servedFor(std::move(inspected), result.maxContext);

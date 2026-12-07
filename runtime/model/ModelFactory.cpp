@@ -2,6 +2,7 @@
 #include "model/DraftCheckpoint.hpp"
 #include "model/ExpertStore.hpp"
 #include "model/GgufTarget.hpp"
+#include "model/HeadLoraFiles.hpp"
 #include "model/QwenState.hpp"
 #include "model/QwenTargetLoader.hpp"
 #include "model/SafetensorsTarget.hpp"
@@ -159,6 +160,12 @@ LoadedModel loadModel(metal::MetalBackend &backend,
   const auto vision = planVisionLoader(root, result.descriptor);
   DraftCheckpointLoader draft(backend, images, root / "draft", result.descriptor.draft);
   result.target = loadTarget(backend, images, root, result.descriptor, options);
+  if (const auto &adapter = result.descriptor.headLora)
+    std::visit(
+        [&](const auto &layout, auto &weights) {
+          loadHeadLora(backend, images, *adapter, layout.vocabularySize, layout.hiddenSize, weights);
+        },
+        result.descriptor.target, result.target);
   result.draft = loadDFlashDraftWeights(backend, draft, result.descriptor.draft);
   result.vision = loadVisionWeights(backend, images, vision.get());
 

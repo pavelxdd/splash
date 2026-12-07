@@ -1056,6 +1056,27 @@ dispatch a step and no weights. A pullback counts in the model's identity, so
 the same adapter without it reuses none of its cached prefixes; an adapter of
 another number of passes is refused.
 
+## Head LoRA adapters
+
+`--lm-head-lora DIRECTORY` adds a PEFT LoRA adapter of the target's head
+alone (`lm_head`): a folder of `adapter_config.json` and
+`adapter_model.safetensors`, as
+[Qwen4-35B-A3B-Multilingual-Fix-LoRA](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA)
+ships them in `peft/`. Its A and B, BF16, load as one image
+(`head-lora/adapter.bin`, 18 MB for that adapter's rank 37), and every step
+adds `scale · B (A x)` to the head's fp32 logits before the head's finish, so
+greedy selection, sampling, logprobs and verification all read the updated
+logits; the head's own weights stay as they loaded, in any format. `scale` is
+`lora_alpha / r`, or `lora_alpha / sqrt(r)` with `use_rslora`.
+
+The draft keeps the head without the adapter: it proposes as before, and the
+target accepts or replaces its tokens by the updated logits. The adapter's
+files count in the model's identity, so the model without it reuses none of
+its cached prefixes. A configuration of other modules than `lm_head`, of DoRA,
+a bias, rank or alpha patterns, modules saved whole or trainable tokens, a
+rank past 64, and weights of another rank, vocabulary or hidden size than the
+target's head, are refused. It combines with `--loop-adapter`.
+
 ## Vision
 
 Vision comes from the target repository: MLX's `vision_tower.*` tensors (or

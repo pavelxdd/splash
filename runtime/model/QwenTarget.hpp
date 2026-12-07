@@ -8,6 +8,7 @@
 #include "WeightStore.hpp"
 #include "ops/GDN.hpp"
 #include "ops/ExecutionPlans.hpp"
+#include "ops/HeadLora.hpp"
 #include "ops/LaneRows.hpp"
 #include "ops/Linear.hpp"
 #include "ops/MoE.hpp"
@@ -71,6 +72,8 @@ class SparseRowStore;
 // (model/SparseRowStore.hpp).
 struct QwenTargetWeightsBase {
   ops::Projection logitsProjection;
+  // An update of the head's logits (--lm-head-lora), rank 0 for none.
+  ops::HeadLoraWeights headLora;
   ops::EmbeddingWeights tokenEmbedding;
   std::vector<WeightFileRecord> files;
   uint64_t actualAllocatedBytes = 0;
@@ -805,7 +808,8 @@ protected:
   // `linear`, its command's plans as every other projection's (a decode
   // step's linear(step), a batch of first tokens' operators_.linear()), and
   // the layout its producer writes (`prepared` describes it), then the
-  // head's finish where it has one (QwenTargetDimensions::logitFinish). A step of more
+  // update of its logits where the weights hold one (QwenTargetWeightsBase::headLora)
+  // and the head's finish where it has one (QwenTargetDimensions::logitFinish). A step of more
   // rows than one decode tile holds (more than four lanes) runs it in passes
   // of at most ops::kMaximumDecodeTileRows rows, each reading the weights
   // again: on a 12-core M6 the 27B's Q6_K head took 19.1 ms at 128 rows in

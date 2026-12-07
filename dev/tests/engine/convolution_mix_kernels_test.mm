@@ -30,12 +30,16 @@
 // - the message gate through its norm, its fused kernels' (from its inputs
 //   normalized as the mixes normalize them) and its reference path's, and the
 //   paths against each other;
-// - the logit finish's softcap and padding rows.
+// - the logit finish's softcap and padding rows;
+// - a head's LoRA update (kernels/shared/head_lora.metal) of 1 to past a
+//   block of rows, at ranks 1, 37 and 64, and the heads it refuses.
 #include "ChainRows.hpp"
 #include "message_gate_reference.h"
 #include "../../../runtime/metal/CommandGraph.hpp"
 #include "../../../runtime/metal/MetalBackend.hpp"
+#include "../../../runtime/metal/abi/HeadLora.h"
 #include "../../../runtime/ops/BlockResidualMix.hpp"
+#include "../../../runtime/ops/HeadLora.hpp"
 #include "../../../runtime/ops/LogitFinish.hpp"
 #include "../../../runtime/ops/MessageGate.hpp"
 #include "../../../runtime/ops/MoE.hpp"
@@ -1641,6 +1645,61 @@ void logitFinishTest(MetalBackend &backend) {
   check(ok, "logit finish: 30 tanh(l / 30) for the tokens, -inf for the padding rows");
 }
 
+// A head's LoRA update of `rows` rows of logits, against fp64: of 1 row (a
+// decode step), of 3 and 13 (a part of a group of rows) and of past a block
+// of HEAD_LORA_ROWS, over a vocabulary of a part of a threadgroup's tokens.
+void headLoraTest(MetalBackend &backend, uint32_t rows, uint32_t rank) {
+  std::mt19937 rng(rows * 131 + rank);
+  const uint32_t hidden = 192, vocabulary = 5000;
+  const float scale = 0.75f;
+  const auto x = bf16Values(randoms(rng, size_t{rows} * hidden, 1.0f));
+  const auto a = bf16Values(randoms(rng, size_t{rank} * hidden, 0.05f));
+  const auto b = bf16Values(randoms(rng, size_t{vocabulary} * rank, 2.0f));
+  const auto logits = randoms(rng, size_t{rows} * vocabulary, 8.0f);
+  const MetalBuffer buffer = upload(backend, logits);
+  const ops::HeadLoraWeights weights{upload(backend, bf16s(a)), upload(backend, bf16s(b)), rank, scale};
+  CommandGraph graph;
+  ops::HeadLora::add(graph, weights, upload(backend, bf16s(x)), buffer, hidden, vocabulary, rows);
+  run(backend, graph);
+  const auto got = download<float>(buffer, size_t{rows} * vocabulary);
+  bool ok = true;
+  for (uint32_t r = 0; r < rows; ++r) {
+    std::vector<double> t(rank), magnitude(rank);
+    for (uint32_t k = 0; k < rank; ++k)
+      for (uint32_t c = 0; c < hidden; ++c) {
+        const double term = double(x[size_t{r} * hidden + c]) * a[size_t{k} * hidden + c];
+        t[k] += scale * term;
+        magnitude[k] += std::fabs(scale * term);
+      }
+    for (uint32_t token = 0; token < vocabulary; ++token) {
+      const size_t i = size_t{r} * vocabulary + token;
+      double want = logits[i], bound = std::fabs(want);
+      for (uint32_t k = 0; k < rank; ++k) {
+        want += b[size_t{token} * rank + k] * t[k];
+        bound += std::fabs(b[size_t{token} * rank + k]) * magnitude[k];
+      }
+      ok &= std::fabs(got[i] - want) <= 1e-5 * (1 + bound);
+    }
+  }
+  check(ok, "head LoRA: logits + scale B (A x), " + std::to_string(rows) + " rows at rank " + std::to_string(rank));
+}
+
+// Heads and ranks the kernel does not take are refused.
+void headLoraRefusalTest(MetalBackend &backend) {
+  const auto refused = [&](uint32_t hidden, uint32_t rank) {
+    const ops::HeadLoraWeights weights{scratch(backend, 1 << 20), scratch(backend, 1 << 20), rank, 1.0f};
+    CommandGraph graph;
+    try {
+      ops::HeadLora::add(graph, weights, scratch(backend, 1 << 20), scratch(backend, 1 << 20), hidden, 64, 1);
+    } catch (const std::invalid_argument &) {
+      return true;
+    }
+    return false;
+  };
+  check(refused(192, 0) && refused(192, 65) && refused(100, 8) && !refused(192, 64),
+        "head LoRA: a rank of 0 or past 64 and a hidden of a part of 64 inputs refused");
+}
+
 } // namespace
 
 int main(int argc, const char *argv[]) {
@@ -1713,6 +1772,10 @@ int main(int argc, const char *argv[]) {
       gateGroupBitsTest(backend, !std::getenv("MTL_SHADER_VALIDATION"));
       gateRefusalTest(backend);
       logitFinishTest(backend);
+      for (const uint32_t rows : {1u, 3u, 13u, HEAD_LORA_ROWS + 5}) headLoraTest(backend, rows, 37);
+      headLoraTest(backend, 16, HEAD_LORA_MAXIMUM_RANK);
+      headLoraTest(backend, 1, 1);
+      headLoraRefusalTest(backend);
     } catch (const std::exception &error) {
       std::cerr << "convolution and mix kernel test error: " << error.what() << '\n';
       return 1;
