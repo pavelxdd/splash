@@ -330,8 +330,15 @@ GGUF_DECODE_FUSED(8) GGUF_DECODE_FUSED(16) GGUF_DECODE_FUSED(32) GGUF_DECODE_FUS
     GGUF_PREFILL_TABLES(F);                                                                                        \
     GGUF_SEGMENT_OF(group.y, p.cols, GGUF_TILE_COLUMNS);                                                           \
     const uint first = group.x * GGUF_PREFILL_ROWS, rows = p.rows > first ? p.rows - first : 0;                    \
-    gguf_prefill_tile<F, GGUF_PREFILL_SIMDGROUP_ROWS, GGUF_PREFILL_SIMDGROUPS, GGUF_TILE_COLUMNS, GGUF_PREFILL_STEP>(input + ulong(first) * p.input_size, w0, w1, meta,                        \
-                                         output + ulong(first) * p.out_stride, p.input_size,                       \
+    /* Rows taken past the first tile alone, as gguf_decode takes its row groups': with the offset computed in     \
+       every tile, shader validation on an M4 Max read the first tile's rows of q6k|iq3s|iq3xxs as zero. */        \
+    device bfloat *tile_input = input, *tile_output = output;                                                      \
+    if (group.x != 0) {                                                                                            \
+      tile_input += ulong(first) * p.input_size;                                                                   \
+      tile_output += ulong(first) * p.out_stride;                                                                  \
+    }                                                                                                              \
+    gguf_prefill_tile<F, GGUF_PREFILL_SIMDGROUP_ROWS, GGUF_PREFILL_SIMDGROUPS, GGUF_TILE_COLUMNS, GGUF_PREFILL_STEP>(tile_input, w0, w1, meta,                        \
+                                         tile_output, p.input_size,                                                \
                                          local * GGUF_TILE_COLUMNS, rows, stage, tl, simd_lane, simd_group,        \
                                          p.out_stride, p.offset[s]);                                               \
   }
