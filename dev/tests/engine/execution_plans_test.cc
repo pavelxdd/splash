@@ -529,9 +529,10 @@ void invalidLookupsAndContextEdges() {
 // over its block's rows, 8 a lane, on the tile their format takes, which the
 // shape gateUpWorkspace sizes by does not name. Where the pair runs two
 // passes, its gate pass writes the rows its tile stores: 16 at one lane's 8 on
-// the matrix tile's 16-row fragment, which Inkling-2-Mini's draft takes on an
+// the matrix tile's 16-row fragment, which Inkling-2-Mini's draft took on an
 // M5 of 10 GPU cores (on the staged tile's 16-row lane a start at one lane
 // threw "projection gate scratch buffer holds 114688 bytes, needs 221184").
+// Its one format now runs that pair in one pass, with no gate scratch.
 void draftGateUpScratch() {
   // Inkling-2-Mini's, Qwen3.6-35B-A3B's and Flint's, Qwen3.8-27B's,
   // Qwen3.8-Flash-Next's and Ornith's.
@@ -572,9 +573,9 @@ void draftGateUpScratch() {
   const Projection up = planes(pairs[0]);
   const LinearPlan pair = plans.draftLinear().plan(up, SPLASH_DRAFT_QUERY_ROWS, LinearEpilogue::GateUp, &up);
   require(pair.configuration().tile == LinearTile::GgufMatrix && pair.storageRows() == 16 &&
-              !pair.configuration().oneGateUpPass && pair.gateScratchBytes() == 221184 &&
+              pair.configuration().oneGateUpPass && pair.gateScratchBytes() == 0 &&
               plans.gateUpWorkspace(gateUp(pairs[0]), SPLASH_DRAFT_QUERY_ROWS) == 221184,
-          "Inkling-2-Mini's draft at one lane on an M5 of 10 cores left its gate scratch's 16 rows");
+          "Inkling-2-Mini's draft at one lane on an M5 of 10 cores ran its pair in two passes or lost its workspace");
 }
 
 // The start's precision line (activationsDescription) names, of each family
