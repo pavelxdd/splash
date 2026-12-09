@@ -170,17 +170,19 @@ inline void splash_sparse_gather(
 // path or, through a list, one its row mask (`attended`, the indexer's of
 // the tile's rows) leaves out; rows past the tile's active ones mirror the
 // last active row.
-template <uint QueryHeadsPerKVHead, uint Tokens, uint HeadDim, bool Quantized>
+// The scores are fp32 or, under INT8 queries, int32 sums, which score_scale
+// (the attention scale, times the row's query scale under INT8 queries) brings
+// to the softmax's scale.
+template <uint QueryHeadsPerKVHead, uint Tokens, bool Quantized, typename Score = float>
 inline void splash_sparse_softmax_lane(
-    threadgroup const float *scores, threadgroup bfloat *probabilities,
+    threadgroup const Score *scores, threadgroup bfloat *probabilities,
     threadgroup float *row_max, threadgroup float *row_sum,
     threadgroup float *previous_scale, threadgroup atomic_uint *rescale,
     threadgroup const float *key_scales, threadgroup const float *value_scales,
-    threadgroup const uint *entries, uint first_position, uint active_rows,
+    threadgroup const uint *entries, float score_scale, uint first_position, uint active_rows,
     SplashAttentionTree tree, device const uint *attended, uint lane_index) {
   constexpr uint TokensPerLane = 8;
   constexpr uint LanesPerRow = Tokens / TokensPerLane;
-  constexpr float Scale = splash_attention_scale<HeadDim>();
   static_assert(TokensPerLane == 2 * SplashSparseBlockTokens, "a lane's tokens are two blocks");
   static_assert(LanesPerRow == 2 || LanesPerRow == 4, "a row's lanes shuffle as a pair or a quad");
   const uint fused_row = lane_index / LanesPerRow;
@@ -205,12 +207,22 @@ inline void splash_sparse_softmax_lane(
         allowed |= 1u << (slot * SplashSparseBlockTokens + t);
   }
   float score[TokensPerLane];
+  {
+    threadgroup const vec<Score, 4> *scores4 =
+        reinterpret_cast<threadgroup const vec<Score, 4> *>(scores + fused_row * Tokens + column);
+    float4 low = float4(scores4[0]), high = float4(scores4[1]);
+    if constexpr (Quantized) {
+      threadgroup const float4 *key_scales4 = reinterpret_cast<threadgroup const float4 *>(key_scales + column);
+      low *= key_scales4[0];
+      high *= key_scales4[1];
+    }
+    low *= score_scale;
+    high *= score_scale;
 #pragma unroll
-  for (uint j = 0; j < TokensPerLane; ++j) {
-    float value = scores[fused_row * Tokens + column + j];
-    if constexpr (Quantized)
-      value *= key_scales[column + j];
-    score[j] = (allowed >> j) & 1u ? value * Scale : -INFINITY;
+    for (uint j = 0; j < 4; ++j) {
+      score[j] = (allowed >> j) & 1u ? low[j] : -INFINITY;
+      score[4 + j] = (allowed >> (4 + j)) & 1u ? high[j] : -INFINITY;
+    }
   }
   float local_max = -INFINITY;
 #pragma unroll
@@ -241,13 +253,21 @@ inline void splash_sparse_softmax_lane(
     if (scale != 1.0f)
       atomic_store_explicit(rescale, 1u, memory_order_relaxed);
   }
-#pragma unroll
-  for (uint j = 0; j < TokensPerLane; ++j) {
-    float weighted = probability[j];
-    if constexpr (Quantized)
-      weighted = (allowed >> j) & 1u ? weighted * value_scales[column + j] : 0.0f;
-    probabilities[fused_row * Tokens + column + j] = bfloat(weighted);
+  float4 low_scales(1.0f), high_scales(1.0f);
+  if constexpr (Quantized) {
+    threadgroup const float4 *value_scales4 = reinterpret_cast<threadgroup const float4 *>(value_scales + column);
+    low_scales = value_scales4[0];
+    high_scales = value_scales4[1];
   }
+  float4 low, high;
+#pragma unroll
+  for (uint j = 0; j < 4; ++j) {
+    low[j] = (allowed >> j) & 1u ? probability[j] * low_scales[j] : 0.0f;
+    high[j] = (allowed >> (4 + j)) & 1u ? probability[4 + j] * high_scales[j] : 0.0f;
+  }
+  threadgroup bfloat4 *probabilities4 = reinterpret_cast<threadgroup bfloat4 *>(probabilities + fused_row * Tokens + column);
+  probabilities4[0] = bfloat4(low);
+  probabilities4[1] = bfloat4(high);
 }
 
 // One tile over its split's run of its block list (`list`, `count` entries),
@@ -268,8 +288,11 @@ inline void splash_sparse_softmax_lane(
 // keys, and values, probabilities and row statistics before PV. With another
 // step to run, its metadata loads alongside PV; a fourth barrier publishes
 // that metadata and protects PV's stage until the next gather.
+// Under Int8Queries (INT8 keys alone) the tile quantizes its queries first, by
+// the int8-activation rule, into the start of its own partial slot, which PV's
+// result replaces at the end, and QK multiplies INT8 by INT8 into int32 sums.
 template <uint KVHeads, uint QueryHeadsPerKVHead, uint RowsPerTile, uint HeadDim,
-          typename CacheElement, bool Located = false, uint SlotRows = RowsPerTile>
+          typename CacheElement, bool Located = false, uint SlotRows = RowsPerTile, bool Int8Queries = false>
 inline void splash_sparse_attention_tile(
     device bfloat *tile_queries, device const SplashKvPage *page_table,
     SplashKvLayer kv, uint kv_head, uint first_position, uint active_rows,
@@ -287,25 +310,49 @@ inline void splash_sparse_attention_tile(
   constexpr bool Quantized = SplashKvFormat<CacheElement>::TokenScales;
   using Staged = typename SplashKvFormat<CacheElement>::Staged;
   constexpr uint AllRows = (1u << RowsPerTile) - 1u;
+  // A softmax lane takes eight tokens of a fused row; past 256 lanes each
+  // thread runs a second.
+  constexpr uint SoftmaxLanes = M * (N / 8);
+  constexpr bool TwoSoftmaxPasses = SoftmaxLanes > 256;
   static_assert(RowsPerTile <= SPLASH_ATTENTION_BLOCK_ROW_BITS, "an entry has a bit per row");
+  static_assert(SoftmaxLanes <= 512, "at most two softmax passes per threadgroup");
+  static_assert(!Int8Queries || is_same<CacheElement, int8_t>::value, "INT8 queries take INT8 keys");
+  static_assert(!Int8Queries || N / 8 == SplashAttentionLanesPerRow,
+                "INT8 query quantization and softmax share each row's lanes");
   const uint per_split = splash_sparse_split_entries(count, splits);
   const uint begin = split * per_split;
   if (begin >= count)
     return;
   const uint end = min(count, begin + per_split);
   const uint history = splash_sparse_history_blocks(first_position, active_rows);
+  using QueryElement = conditional_t<Int8Queries, int8_t, bfloat>;
+  using Score = conditional_t<Int8Queries, int, float>;
+  device QueryElement *queries;
+  // The score scale of each softmax lane this thread runs: the second's
+  // under two passes.
+  float score_scale0 = splash_attention_scale<HeadDim>();
+  float score_scale1 = score_scale0;
+  if constexpr (Int8Queries) {
+    queries = reinterpret_cast<device int8_t *>(partials + slot * SlotWidth * D);
+    score_scale0 *= splash_attention_query_codes<M, HeadDim>(tile_queries, queries, thread_index);
+    if constexpr (TwoSoftmaxPasses)
+      score_scale1 *= splash_attention_query_codes<M, HeadDim>(tile_queries, queries, thread_index + 256);
+  } else {
+    queries = tile_queries;
+  }
   if (thread_index < M) {
     scratch.row_max[thread_index] = -INFINITY;
     scratch.row_sum[thread_index] = 0.0f;
   }
 
-  auto qt = tensor(tile_queries, dextents<int, 2>{D, M}, array<int, 2>{1, D});
-  auto st = tensor(scratch.scores, dextents<int, 2>{N, M}, array<int, 2>{1, N});
+  threadgroup Score *step_score_tile = reinterpret_cast<threadgroup Score *>(scratch.scores);
+  auto qt = tensor(queries, dextents<int, 2>{D, M}, array<int, 2>{1, D});
+  auto st = tensor(step_score_tile, dextents<int, 2>{N, M}, array<int, 2>{1, N});
   auto pt = tensor(scratch.probabilities, dextents<int, 2>{N, M}, array<int, 2>{1, N});
   // The stage holds the step's keys, then its values, both [token][dimension].
   tensor<threadgroup Staged, dextents<int, 2>, tensor_inline> kv_stage(
       scratch.stage, dextents<int, 2>{D, N}, array<int, 2>{1, D});
-  auto q0 = qt.slice<D, M>(0, 0);
+  auto q0 = qt.template slice<D, M>(0, 0);
   auto p0 = pt.template slice<N, M>(0, 0);
   auto stage0 = kv_stage.template slice<D, N>(0, 0);
   const SplashKvAddressing<KVHeads, HeadDim, CacheElement> addressing(kv, kv_head);
@@ -379,10 +426,14 @@ inline void splash_sparse_attention_tile(
     }
     if (thread_index == 0)
       atomic_store_explicit(&scratch.rescale, 0u, memory_order_relaxed);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // The first step's QK reads the query codes the threads wrote.
+    if (Int8Queries && step == begin)
+      threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+    else
+      threadgroup_barrier(mem_flags::mem_threadgroup);
 
     auto step_scores = qk.template get_destination_cooperative_tensor<
-        decltype(q0), decltype(stage0), float>();
+        decltype(q0), decltype(stage0), Score>();
     qk.run(q0, stage0, step_scores);
     step_scores.store(st.template slice<N, M>(0, 0));
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -391,11 +442,12 @@ inline void splash_sparse_attention_tile(
     // the scores and scales.
     splash_sparse_gather<KVHeads, HeadDim, CacheElement, N, Located>(scratch.stage, scratch.entries, scratch.pages,
                                                                       places, addressing, true, thread_index);
-    for (uint lane = thread_index; lane < M * N / 8; lane += 256)
-      splash_sparse_softmax_lane<QueryHeadsPerKVHead, N, HeadDim, Quantized>(
-          scratch.scores, scratch.probabilities, scratch.row_max, scratch.row_sum,
+    for (uint lane = thread_index; lane < SoftmaxLanes; lane += 256)
+      splash_sparse_softmax_lane<QueryHeadsPerKVHead, N, Quantized, Score>(
+          step_score_tile, scratch.probabilities, scratch.row_max, scratch.row_sum,
           scratch.previous_scale, &scratch.rescale, scratch.key_scales,
-          scratch.value_scales, scratch.entries, first_position, active_rows, tree, attended, lane);
+          scratch.value_scales, scratch.entries, lane < 256 ? score_scale0 : score_scale1, first_position,
+          active_rows, tree, attended, lane);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const bool has_next = step + Blocks < end;
     if (has_next)
