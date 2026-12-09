@@ -107,6 +107,7 @@ struct Qwen4ExpLayout final : QwenHybridLayout {
                           .stopTokens = {248044, 248046},
                           .draftVocabulary = kQwenDraftVocabulary,
                           .narrowDraftVocabulary = kQwenNarrowDraftVocabulary,
+                          .wideDraftVocabulary = kQwenWideDraftVocabulary,
                           .ffnKind = QwenFfnKind::SparseMoe,
                           .experts = 512,
                           .expertsPerToken = 10,
@@ -206,6 +207,7 @@ inline constexpr Qwen4ExpLayout kQwen4_35BLayout{
                       .stopTokens = {248044, 248046},
                       .draftVocabulary = kQwenDraftVocabulary,
                       .narrowDraftVocabulary = kQwenNarrowDraftVocabulary,
+                      .wideDraftVocabulary = kQwenWideDraftVocabulary,
                       // Its draft reads the next layer's mix of each id.
                       .draftReadsNextMix = true,
                       .ffnKind = QwenFfnKind::SparseMoe,

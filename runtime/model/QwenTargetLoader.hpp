@@ -177,7 +177,8 @@ template <class Layout> void requireQwenLayout(const Layout &layout) {
               return range.first % QUANT_TILE_ROWS || range.count % QUANT_TILE_ROWS;
             }));
   };
-  const bool draftRowsOutside = invalidSubset(layout.draftVocabulary) || invalidSubset(layout.narrowDraftVocabulary);
+  const bool draftRowsOutside = invalidSubset(layout.draftVocabulary) || invalidSubset(layout.narrowDraftVocabulary) ||
+                                invalidSubset(layout.wideDraftVocabulary);
   if (routingInconsistent ||
       (gdn ? layout.gdnValueHeads % layout.gdnKeyHeads ||
                  layout.convolutionDimension !=

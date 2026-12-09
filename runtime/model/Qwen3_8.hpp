@@ -44,6 +44,7 @@ struct Qwen3_8Layout final : QwenHybridLayout {
                           .stopTokens = {248044, 248046},
                           .draftVocabulary = kQwenDraftVocabulary,
                           .narrowDraftVocabulary = kQwenNarrowDraftVocabulary,
+                          .wideDraftVocabulary = kQwenWideDraftVocabulary,
                           .ffnKind = QwenFfnKind::Dense,
                           .intermediateSize = 17408},
                          "Qwen3.8-27B"} {}

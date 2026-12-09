@@ -637,6 +637,7 @@ template <class Layout = Qwen3_8Layout> Layout syntheticTarget() {
     // Not the Qwen tokenizer's 248,320 tokens: its draft proposes from all of them.
     target.draftVocabulary = {};
     target.narrowDraftVocabulary = {};
+    target.wideDraftVocabulary = {};
     target.convolutionDimension = 512;
     target.gdnKeyHeads = 2;
     target.gdnValueHeads = 4;
@@ -1346,6 +1347,7 @@ Qwen4ExpLayout syntheticFlashNext() {
     target.vocabularySize = 256;
     target.draftVocabulary = {};
     target.narrowDraftVocabulary = {};
+    target.wideDraftVocabulary = {};
     target.gdnKeyHeads = 2;
     target.gdnValueHeads = 2;
     target.gdnHeadDimension = 128;

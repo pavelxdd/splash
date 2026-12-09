@@ -838,6 +838,7 @@ void checkDenseTarget(MetalBackend &backend, const std::filesystem::path &direct
   // Not the Qwen tokenizer's 248,320 tokens: its draft proposes from all of them.
   layout.draftVocabulary = {};
   layout.narrowDraftVocabulary = {};
+  layout.wideDraftVocabulary = {};
   layout.gdnKeyHeads = 1;
   layout.gdnValueHeads = 2;
   layout.gdnHeadDimension = 128;

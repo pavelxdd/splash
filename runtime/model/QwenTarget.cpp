@@ -47,7 +47,8 @@ void QwenTargetGeometry::finish(std::span<const ops::BlockMoeWeights *const> moe
   include(logits);
   // The draft's head over its subset of the vocabulary: a view of the head's
   // rows (DFlashDraft), the head's shape over fewer of them; over its
-  // narrower subset, planned as the subset's view (Projection::plannedAs).
+  // narrower subset, planned as the subset's view (Projection::plannedAs);
+  // over its wider subset, planned as the whole head.
   ops::ProjectionShape subset = logits.shape();
   subset.outputSize = draftVocabulary.columns(vocabularySize);
   decodeProjections.push_back(subset);
@@ -56,6 +57,12 @@ void QwenTargetGeometry::finish(std::span<const ops::BlockMoeWeights *const> moe
     narrow.outputSize = narrowDraftVocabulary.columns(vocabularySize);
     narrow.planOutputs = subset.outputSize;
     decodeProjections.push_back(narrow);
+  }
+  if (wideDraftVocabulary != ops::DraftVocabulary{}) {
+    ops::ProjectionShape wide = logits.shape();
+    wide.planOutputs = wide.outputSize;
+    wide.outputSize = wideDraftVocabulary.columns(vocabularySize);
+    decodeProjections.push_back(wide);
   }
   for (auto *shapes : {&prefillProjections, &decodeProjections, &gateUpProjections}) {
     std::sort(shapes->begin(), shapes->end());

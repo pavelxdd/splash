@@ -12,6 +12,9 @@
 #include "ops/DraftSelector.hpp"
 #include "ops/Weights.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <initializer_list>
@@ -62,6 +65,48 @@ void stepVocabulary() {
           "a step of more anchors than token histories was accepted");
 }
 
+// A Qwen draft's step proposes from the first of its narrow subset, subset
+// and wide subset (DFlashDraft::step) every lane's window lies in, else the
+// whole vocabulary: English and code from the narrow subset, Chinese from the
+// subset, Russian (149,195, "ными") from the wide subset, the chat tokens
+// with any of them, and Chinese beside Russian, in one lane or across a
+// step's lanes, from the whole vocabulary. A family without the subsets
+// proposes from the whole vocabulary.
+void stepTiers() {
+  constexpr DraftVocabulary narrow = splash::model::kQwenNarrowDraftVocabulary,
+                            subset = splash::model::kQwenDraftVocabulary,
+                            wide = splash::model::kQwenWideDraftVocabulary, whole{};
+  constexpr std::array qwen{narrow, subset, wide}, none{whole, whole, whole};
+  constexpr uint32_t english = 1000, chinese = 120'000, russian = 149'195, turnEnd = 248'046;
+  const auto history = [english](std::initializer_list<uint32_t> tokens) {
+    std::vector<uint32_t> result(200, english);
+    std::ranges::copy(tokens, result.end() - static_cast<std::ptrdiff_t>(tokens.size()));
+    return result;
+  };
+  const std::vector<uint32_t> code = history({turnEnd}), han = history({chinese}), cyrillic = history({russian}),
+                              both = history({chinese, russian});
+  const auto step = [](std::span<const DraftVocabulary> tiers,
+                       std::initializer_list<const std::vector<uint32_t> *> histories,
+                       std::initializer_list<uint32_t> anchors) {
+    std::vector<std::span<const uint32_t>> tokens;
+    for (const std::vector<uint32_t> *history : histories) tokens.emplace_back(*history);
+    return DFlashDraft::vocabulary(tiers, tokens, std::vector<uint32_t>(anchors));
+  };
+  require(step(qwen, {&code}, {english}) == narrow, "English and code left the narrow subset");
+  require(step(qwen, {&han}, {english}) == subset && step(qwen, {&code}, {chinese}) == subset,
+          "Chinese did not draft over the subset");
+  require(step(qwen, {&cyrillic}, {english}) == wide && step(qwen, {&code}, {russian}) == wide &&
+              step(qwen, {&cyrillic}, {turnEnd}) == wide,
+          "Russian did not draft over the wide subset");
+  require(step(qwen, {&both}, {english}) == whole && step(qwen, {&han}, {russian}) == whole,
+          "a lane of Chinese and Russian drafted over a subset");
+  require(step(qwen, {&code, &cyrillic}, {english, english}) == wide &&
+              step(qwen, {&code, &han}, {english, english}) == subset &&
+              step(qwen, {&han, &cyrillic}, {english, english}) == whole,
+          "a step's lanes drafted over a subset one of them leaves, or past the first they all lie in");
+  require(step(none, {&cyrillic}, {russian}) == whole, "a family without subsets drafted over one");
+}
+
 // The head's rows of a subset (DraftVocabulary::rows, the view DFlashDraft
 // runs, Projection::rows) are, column by column, the tokens the selector
 // reads its logits columns as (DraftVocabulary::token), every column one row
@@ -81,6 +126,8 @@ void headRowsAreSelectorTokens() {
     require(column == subset.columns(vocabulary), name + "'s head rows are not its logits columns");
   };
   check(splash::model::kQwenDraftVocabulary, 248'320, "the Qwen families' subset");
+  check(splash::model::kQwenNarrowDraftVocabulary, 248'320, "the Qwen families' narrow subset");
+  check(splash::model::kQwenWideDraftVocabulary, 248'320, "the Qwen families' wide subset");
   check({512, 960}, 1024, "a subset of both parts");
   check({512, 1024}, 1024, "a leading part alone");
   check({0, 384}, 1024, "a trailing part alone");
@@ -91,6 +138,7 @@ void headRowsAreSelectorTokens() {
 int main() {
   try {
     stepVocabulary();
+    stepTiers();
     headRowsAreSelectorTokens();
     std::cout << "draft vocabulary: PASS\n";
     return 0;

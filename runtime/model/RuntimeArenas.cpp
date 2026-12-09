@@ -343,7 +343,9 @@ uint32_t draftStepLanes(const RuntimeGeometry &geometry, const ops::ExecutionPla
     if (shape.inputSize == t.hiddenSize &&
         (shape.outputSize == t.vocabularySize || shape.outputSize == t.draftVocabulary.columns(t.vocabularySize) ||
          (t.narrowDraftVocabulary != ops::DraftVocabulary{} &&
-          shape.outputSize == t.narrowDraftVocabulary.columns(t.vocabularySize))))
+          shape.outputSize == t.narrowDraftVocabulary.columns(t.vocabularySize)) ||
+         (t.wideDraftVocabulary != ops::DraftVocabulary{} &&
+          shape.outputSize == t.wideDraftVocabulary.columns(t.vocabularySize))))
       storage = std::max(storage, operators.decodeLinear().storageRows(rows, shape));
   return (storage + kDraftRows - 1) / kDraftRows;
 }

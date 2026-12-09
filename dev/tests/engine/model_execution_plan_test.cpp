@@ -911,11 +911,11 @@ void checkGdnWidths() {
           "an inconsistent dense layout was accepted");
 }
 
-// A family's drafts' subsets of its vocabulary (draftVocabulary and
-// narrowDraftVocabulary) lie in it, whole tiles of its head's rows, or the
-// layout is refused before loading, rather than its logits width wrapping:
-// the Qwen subsets over a vocabulary of 1,024 tokens, parts of half a tile
-// and parts that cross. The whole vocabulary fits any.
+// A family's drafts' subsets of its vocabulary (draftVocabulary,
+// narrowDraftVocabulary and wideDraftVocabulary) lie in it, whole tiles of
+// its head's rows, or the layout is refused before loading, rather than its
+// logits width wrapping: the Qwen subsets over a vocabulary of 1,024 tokens,
+// parts of half a tile and parts that cross. The whole vocabulary fits any.
 void checkDraftVocabulary() {
   const model::Qwen3_8Layout shipped;
   auto small = shipped;
@@ -926,6 +926,9 @@ void checkDraftVocabulary() {
   rejects([&] { model::requireQwenLayout(small); }, "Qwen target layout is inconsistent",
           "a narrower subset past the vocabulary was accepted");
   small.narrowDraftVocabulary = {};
+  rejects([&] { model::requireQwenLayout(small); }, "Qwen target layout is inconsistent",
+          "a wider subset past the vocabulary was accepted");
+  small.wideDraftVocabulary = {};
   model::requireQwenLayout(small);
   auto halfTile = shipped;
   halfTile.draftVocabulary.leading += QUANT_TILE_ROWS / 2;
@@ -939,6 +942,10 @@ void checkDraftVocabulary() {
   narrowHalfTile.narrowDraftVocabulary.leading += QUANT_TILE_ROWS / 2;
   rejects([&] { model::requireQwenLayout(narrowHalfTile); }, "Qwen target layout is inconsistent",
           "a narrower subset of part of a tile was accepted");
+  auto wideHalfTile = shipped;
+  wideHalfTile.wideDraftVocabulary.trailing -= QUANT_TILE_ROWS / 2;
+  rejects([&] { model::requireQwenLayout(wideHalfTile); }, "Qwen target layout is inconsistent",
+          "a wider subset of part of a tile was accepted");
 }
 
 // A Qwen draft's narrower subset (96,064 head rows) costs no decode memory:
@@ -947,12 +954,15 @@ void checkDraftVocabulary() {
 // core count and lane count. Planned on its own, it split K on Apple9 from 47
 // to 72 cores (3,002 column tiles against 64 a core; the subset's 4,644 split
 // from 73), and its partials took 7.5-10.2 MiB more at one lane and
-// 29.9-40.8 MiB at four on a 60-core M3 Ultra.
+// 29.9-40.8 MiB at four on a 60-core M3 Ultra. Its wider subset (195,840
+// rows, every token but the CJK block) is planned as the whole head, so it
+// costs none either.
 template <class Weights>
 void checkNarrowDraftArenas(const char *name, const decltype(Weights::layout) &layout,
                             const model::DFlashDraftLayout &draft) {
   auto without = layout;
   without.narrowDraftVocabulary = {};
+  without.wideDraftVocabulary = {};
   const model::LoadedModel narrow = loadedModel<Weights>(layout, draft), wide = loadedModel<Weights>(without, draft);
   for (uint32_t family : {9U, 10U, 11U})
     for (uint32_t cores = 1; cores <= 80; ++cores) {
@@ -969,7 +979,8 @@ void checkNarrowDraftArenas(const char *name, const decltype(Weights::layout) &l
               plans);
         };
         require(planned(narrow) == planned(wide),
-                std::string(name) + "'s narrower draft subset grew the decode arena of " + std::to_string(lanes) +
+                std::string(name) + "'s narrower or wider draft subset grew the decode arena of " +
+                    std::to_string(lanes) +
                     " lanes on " + std::to_string(cores) + " Apple" + std::to_string(family) + " cores");
       }
     }

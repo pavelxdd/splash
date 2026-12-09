@@ -34,6 +34,13 @@ inline constexpr ops::DraftVocabulary kQwenDraftVocabulary{148'288, 248'000};
 // 148,274 are CJK alone (52,551 tokens). Its head is 96,064 rows, 35% fewer;
 // a lane whose tokens leave it proposes from kQwenDraftVocabulary.
 inline constexpr ops::DraftVocabulary kQwenNarrowDraftVocabulary{95'744, 248'000};
+// The subset a Qwen draft tries after kQwenDraftVocabulary: every token but
+// the CJK block 95,744 to 148,224 (its 52,480 tokens are CJK and CJK UTF-8
+// fragments alone; the other scripts resume at 148,275, inside the next
+// 64-row tile). Russian, European, Arabic, Korean or Thai text, and code
+// mixed with it, leaves both narrower subsets; its head is 195,840 rows, 21%
+// fewer than the whole vocabulary's.
+inline constexpr ops::DraftVocabulary kQwenWideDraftVocabulary{95'744, 148'224};
 
 // The dimensions and tokens of a Qwen hybrid target: GDN layers, every
 // fullAttentionPeriod-th layer an attention layer instead (every layer with
@@ -115,6 +122,9 @@ struct QwenTargetDimensions {
   // A narrower subset of draftVocabulary, which a lane's steps propose from
   // while its tokens lie in it (DFlashDraft::step), none for none.
   ops::DraftVocabulary narrowDraftVocabulary{};
+  // A wider subset than draftVocabulary, which a lane's steps propose from
+  // while their tokens leave draftVocabulary but lie in it, none for none.
+  ops::DraftVocabulary wideDraftVocabulary{};
   // The finish of its vocabulary head's logits (ops::LogitFinish), which
   // every target's head applies (QwenTarget::addHead), zero for none: a
   // softcap c tanh(l / c) of its tokens' logits, and its tokens, the first

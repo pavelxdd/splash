@@ -287,7 +287,7 @@ public:
   DFlashDraft(const DFlashDraftWeights &weights, metal::MetalBackend &backend,
                const ops::ExecutionPlans &operators, const ops::Projection &head,
                ops::DraftVocabulary subset, ops::LogitFinishValues finish, ops::StopTokens stopTokens,
-               ops::DraftVocabulary narrowSubset = {});
+               ops::DraftVocabulary narrowSubset = {}, ops::DraftVocabulary wideSubset = {});
 
   // A lane's tokens that choose the vocabulary of its steps: the last of the
   // tokens it read and its anchor (vocabulary).
@@ -305,9 +305,15 @@ public:
   [[nodiscard]] static ops::DraftVocabulary vocabulary(ops::DraftVocabulary subset,
                                                        std::span<const std::span<const uint32_t>> tokens,
                                                        std::span<const uint32_t> anchors);
+  // The first of `subsets` the lanes choose (vocabulary), else the whole
+  // vocabulary; a subset of none ({}) is skipped.
+  [[nodiscard]] static ops::DraftVocabulary vocabulary(std::span<const ops::DraftVocabulary> subsets,
+                                                       std::span<const std::span<const uint32_t>> tokens,
+                                                       std::span<const uint32_t> anchors);
   // The step of lanes of `cacheLengths` and the trees `lanes` whose tokens
-  // before their anchors are `tokens`, over the vocabulary they choose of
-  // this draft's subset (vocabulary).
+  // before their anchors are `tokens`, over the first of this draft's narrow
+  // subset, subset and wide subset they choose (vocabulary), else the whole
+  // vocabulary.
   [[nodiscard]] DFlashDraftStep step(std::span<const uint32_t> cacheLengths,
                                      std::span<const std::span<const uint32_t>> tokens,
                                      std::span<const ops::DraftTreeLane> lanes) const;
@@ -364,12 +370,15 @@ private:
   const ops::Projection &head_;
   ops::DraftVocabulary subset_;
   ops::DraftVocabulary narrowSubset_;
+  ops::DraftVocabulary wideSubset_;
   ops::LogitFinishValues finish_;
-  // The head's rows of the subset's tokens, and of the narrower subset's,
-  // planned as the subset's (ops::Projection::plannedAs), whose arenas then
-  // hold it on every device.
+  // The head's rows of the subset's tokens, of the narrower subset's,
+  // planned as the subset's (ops::Projection::plannedAs), and of the wider
+  // subset's, planned as the whole head, whose arenas then hold them on
+  // every device.
   ops::Projection subsetHead_;
   ops::Projection narrowSubsetHead_;
+  ops::Projection wideSubsetHead_;
   // Each layer's key and value rows of its QKV projection, views of its
   // planes, which the context writers project with.
   std::vector<ops::Projection> contextKvProjections_;
