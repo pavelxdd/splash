@@ -329,9 +329,10 @@ struct Qwen4ExpLayerWeights final {
   Qwen4HyperWeights ffnHyper;
   ops::BlockMoeWeights ffn;
   std::optional<Qwen4PleWeights> ple;
-  // Updates of the mixer's and the FFN's outputs (--residual-lora,
-  // model/ResidualLoraFiles.hpp), rank 0 for none.
+  // Updates of the mixer's, the PLE value projection's and the FFN's outputs
+  // (--residual-lora, model/ResidualLoraFiles.hpp), rank 0 for none.
   ops::ResidualLoraWeights mixerLora;
+  ops::ResidualLoraWeights pleLora;
   ops::ResidualLoraWeights ffnLora;
 };
 
@@ -348,6 +349,9 @@ struct Qwen4ExpWeights final : QwenTargetWeightsBase {
   Qwen4PleHash pleHash;
   // A looped layout's adapter (model/Qwen4Loop.hpp).
   std::optional<Qwen4LoopWeights> loop;
+  // An update of the embedding's rows the target gathers (--residual-lora),
+  // rank 0 for none; the draft's rows go without it.
+  ops::ResidualLoraWeights embeddingLora;
 };
 
 // With a looped layout, its adapter's weights too, from `adapter`.

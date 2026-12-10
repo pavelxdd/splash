@@ -125,7 +125,7 @@ void QwenTarget::addEmbedding(metal::CommandGraph &graph,
 
 void QwenTarget::addDraftEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens, metal::MetalBuffer hidden,
                                    uint32_t rows) const {
-  addEmbedding(graph, std::move(tokens), std::move(hidden), rows);
+  QwenTarget::addEmbedding(graph, std::move(tokens), std::move(hidden), rows);
 }
 
 void QwenTarget::addStateCommit(metal::CommandGraph &, QwenTargetCommitBuffers buffers,

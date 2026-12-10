@@ -45,6 +45,10 @@ public:
   // host step of the command stages them, after the hash and beside the
   // verify's work up to the gather that reads them.
   void addVerifyInput(metal::CommandGraph &graph, const QwenVerifyInput &input) const override;
+  // The token table's rows, updated by the residual LoRA's embedding update
+  // when it has one.
+  void addEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens, metal::MetalBuffer hidden,
+                    uint32_t rows) const override;
   // Each lane's PLE history and QSA pending keys after its accepted path, and
   // in every attention layer the blocks the path completes into the lane's
   // QSA index, from the convolution inputs, raw keys and block keys its

@@ -577,8 +577,10 @@ public:
   // draft's selector writes and addEmbedding gathers: none, but a family's
   // that reads them itself.
   virtual void addVerifyInput(metal::CommandGraph &graph, const QwenVerifyInput &input) const;
-  void addEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens,
-                    metal::MetalBuffer hidden, uint32_t rows) const;
+  // The target's rows of `rows` tokens: the token table's, but a family's
+  // that updates them (Qwen4's residual LoRA).
+  virtual void addEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens,
+                            metal::MetalBuffer hidden, uint32_t rows) const;
   // The rows a DFlash2 draft reads of `rows` tokens of its own (its anchor and
   // mask rows): the token table's rows (addEmbedding), but a family's whose
   // first layer reads them through a norm of their own, which normalizes them

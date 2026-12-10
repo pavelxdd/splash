@@ -16,6 +16,13 @@ of the site, so the 3-D expert pairs need no update of their own:
 
     branch += up (down branch),  down = Q^T [r][hidden],  up = Q K [hidden][r]
 
+Two more writers update rows before they reach the residual, by the same
+Q K Q^T of them: the token embedding (``token_embd``, whose pair llama.cpp
+stores as A [vocab][r] and gathers a token's row of, so W is the table's
+transpose) updates each token's row as gathered, and the PLE layer's value
+projection (``ple_value``, as AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF's
+adapters edit it) its output, before the gate and convolution that follow.
+
 Q comes from the adapter's B alone. K needs the base weights: A = C Q^T W,
 so this reads the target's GGUF and regresses Q^T W on the adapter's update
 of each writer (the quantized weights' rounding then sits on the regressed
@@ -27,8 +34,10 @@ fit (``--tolerance``, the mean relative error).
 
 needs gguf and numpy (uv run --with gguf --with numpy python ...). OUT_DIR
 receives residual_lora.safetensors: F32 ``blk.L.mixer.down``, ``blk.L.mixer.up``,
-``blk.L.ffn.down`` and ``blk.L.ffn.up`` of each layer L the adapter edits, the
-update scaled by the adapter's alpha / rank and by ``--scale``.
+``blk.L.ffn.down`` and ``blk.L.ffn.up`` of each layer L the adapter edits,
+``blk.L.ple.down`` and ``blk.L.ple.up`` of the PLE layer's value projection, and
+``token_embd.down`` and ``token_embd.up`` of the embedding, the update scaled by
+the adapter's alpha / rank and by ``--scale``.
 """
 
 import argparse
@@ -44,7 +53,12 @@ from gguf.quants import dequantize
 
 MIXER = ("attn_output", "ssm_out")
 FFN = ("ffn_down_shexp", "ffn_down_exps")
+PLE = ("ple_value",)
+EMBEDDING = "token_embd"
 PAIR = re.compile(r"^blk\.(\d+)\.(\w+)\.weight\.lora_([ab])$")
+EMBEDDING_PAIR = re.compile(rf"^{EMBEDDING}\.weight\.lora_([ab])$")
+# Embedding rows a block of its projection reads at a time.
+EMBEDDING_ROWS = 16384
 
 
 def matrix(tensor) -> np.ndarray:
@@ -58,7 +72,11 @@ def field(reader: GGUFReader, key: str):
     return None if entry is None else entry.contents()
 
 
-def adapter_pairs(reader: GGUFReader) -> dict[tuple[int, str], dict[str, np.ndarray]]:
+def adapter_pairs(
+    reader: GGUFReader,
+) -> dict[tuple[int | None, str], dict[str, np.ndarray]]:
+    """The adapter's pairs by (layer, writer), the embedding's of layer None,
+    each A as [r][in] (the embedding's transposed)."""
     if (
         field(reader, "general.type") != "adapter"
         or field(reader, "adapter.type") != "lora"
@@ -66,16 +84,38 @@ def adapter_pairs(reader: GGUFReader) -> dict[tuple[int, str], dict[str, np.ndar
         raise SystemExit("not a llama.cpp LoRA adapter")
     if field(reader, "general.architecture") != "qwen4exp":
         raise SystemExit("not an adapter of a qwen4exp target")
-    pairs: dict[tuple[int, str], dict[str, np.ndarray]] = {}
+    pairs: dict[tuple[int | None, str], dict[str, np.ndarray]] = {}
     for tensor in reader.tensors:
+        if match := EMBEDDING_PAIR.match(tensor.name):
+            values = matrix(tensor)
+            pairs.setdefault((None, EMBEDDING), {})[match[1]] = (
+                values.T if match[1] == "a" else values
+            )
+            continue
         match = PAIR.match(tensor.name)
-        if not match or match[2] not in MIXER + FFN:
+        if not match or match[2] not in MIXER + FFN + PLE:
             raise SystemExit(f"the adapter edits {tensor.name}, not a residual writer")
         pairs.setdefault((int(match[1]), match[2]), {})[match[3]] = matrix(tensor)
-    for key, pair in pairs.items():
+    for (layer, name), pair in pairs.items():
         if set(pair) != {"a", "b"}:
-            raise SystemExit(f"blk.{key[0]}.{key[1]} holds one half of a pair")
+            where = name if layer is None else f"blk.{layer}.{name}"
+            raise SystemExit(f"{where} holds one half of a pair")
     return pairs
+
+
+def projections(tensor, q: np.ndarray, embedding: bool) -> list[np.ndarray]:
+    """Q^T W of each of a writer tensor's matrices W (an expert's each): of
+    the embedding, the table's transpose, in blocks of its rows."""
+    if not embedding:
+        weights = matrix(tensor)
+        return [q.T @ w for w in (weights[None] if weights.ndim == 2 else weights)]
+    rows = tensor.data
+    blocks = [
+        dequantize(rows[at : at + EMBEDDING_ROWS], tensor.tensor_type).astype(np.float64)
+        @ q
+        for at in range(0, rows.shape[0], EMBEDDING_ROWS)
+    ]
+    return [np.concatenate(blocks).T]
 
 
 def writers(pair: dict[str, np.ndarray]):
@@ -89,39 +129,40 @@ def writers(pair: dict[str, np.ndarray]):
 
 
 def site(
-    layer: int, names: list[str], pairs, base, scale: float, tolerance: float
+    layer: int | None, names: list[str], pairs, base, scale: float, tolerance: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The site's down (Q^T) and up (Q K), from its writers' pairs and weights."""
+    """The site's down (Q^T) and up (Q K), from its writers' pairs and
+    weights; the embedding's, of layer None."""
+    where = EMBEDDING if layer is None else f"blk.{layer}"
     bs = [b for name in names for _, _, b in writers(pairs[(layer, name)])]
     rank = bs[0].shape[1]
     u, sigma, _ = np.linalg.svd(np.concatenate(bs, axis=1), full_matrices=False)
     q = u[:, :rank]
     if sigma[rank:].size and sigma[rank] > 1e-2 * sigma[0]:
         raise SystemExit(
-            f"blk.{layer}: the {'/'.join(names)} updates span more than {rank} directions"
+            f"{where}: the {'/'.join(names)} updates span more than {rank} directions"
         )
     pd = np.zeros((rank, rank))
     dd = np.zeros((rank, rank))
     terms = []
     for name in names:
-        weights = matrix(base[f"blk.{layer}.{name}.weight"])
-        if weights.ndim == 2:
-            weights = weights[None]
+        tensor = base[name + ".weight" if layer is None else f"blk.{layer}.{name}.weight"]
+        weights = projections(tensor, q, layer is None)
         for expert, a, b in writers(pairs[(layer, name)]):
             d = q.T @ b @ a * scale
-            p = q.T @ weights[expert]
+            p = weights[expert]
             pd += p @ d.T
             dd += d @ d.T
             terms.append((d, p))
     k = np.linalg.inv(pd @ np.linalg.inv(dd))
     errors = [np.linalg.norm(d - k @ p) / np.linalg.norm(d) for d, p in terms]
     print(
-        f"blk.{layer} {'/'.join(names)}: {len(terms)} writers, K {np.round(k, 3).tolist()}, "
+        f"{where} {'/'.join(names)}: {len(terms)} writers, K {np.round(k, 3).tolist()}, "
         f"fit error mean {np.mean(errors):.4f} max {np.max(errors):.4f}"
     )
     if np.mean(errors) > tolerance:
         raise SystemExit(
-            f"blk.{layer}: the writers' updates are not one Q K Q^T of their outputs"
+            f"{where}: the writers' updates are not one Q K Q^T of their outputs"
         )
     return q.T, q @ k
 
@@ -172,9 +213,19 @@ def main() -> None:
     base = {
         tensor.name: tensor for path in args.base for tensor in GGUFReader(path).tensors
     }
+    def scaled(layer: int | None, name: str) -> float:
+        rank = pairs[(layer, name)]["a"].shape[-2]
+        return (alpha / rank if alpha else 1.0) * args.scale
+
     tensors: dict[str, np.ndarray] = {}
-    for layer in sorted({layer for layer, _ in pairs}):
-        for name, group in (("mixer", MIXER), ("ffn", FFN)):
+    if (None, EMBEDDING) in pairs:
+        down, up = site(
+            None, [EMBEDDING], pairs, base, scaled(None, EMBEDDING), args.tolerance
+        )
+        tensors[f"{EMBEDDING}.down"] = down
+        tensors[f"{EMBEDDING}.up"] = up
+    for layer in sorted({layer for layer, _ in pairs if layer is not None}):
+        for name, group in (("mixer", MIXER), ("ple", PLE), ("ffn", FFN)):
             present = [each for each in group if (layer, each) in pairs]
             if not present:
                 continue
@@ -182,9 +233,9 @@ def main() -> None:
                 raise SystemExit(
                     f"blk.{layer}: the adapter edits {present} of the FFN, not all its writers"
                 )
-            rank = pairs[(layer, present[0])]["a"].shape[-2]
-            scale = (alpha / rank if alpha else 1.0) * args.scale
-            down, up = site(layer, present, pairs, base, scale, args.tolerance)
+            down, up = site(
+                layer, present, pairs, base, scaled(layer, present[0]), args.tolerance
+            )
             tensors[f"blk.{layer}.{name}.down"] = down
             tensors[f"blk.{layer}.{name}.up"] = up
     args.out.mkdir(parents=True, exist_ok=True)

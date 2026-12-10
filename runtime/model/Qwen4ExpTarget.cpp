@@ -237,6 +237,8 @@ void Qwen4ExpTarget::addPrefillLayer(PrefillStep &step, uint32_t index) const {
     addPleGather(step.graph, h, rows * geometry_.pleHeads());
     linear.addProjection(step.graph, h.pleRows, ple.key, h.gate, rows, b.linearScratch);
     linear.addProjection(step.graph, h.pleRows, ple.value, h.pleValue, rows, b.linearScratch);
+    if (layer.pleLora.rank)
+      ops::ResidualLora::add(step.graph, layer.pleLora, h.pleValue, geometry_.hiddenSize, rows);
     ops::NgramEmbedding::addGate(step.graph, h.gate, h.pleValue, h.streams, ple.keyNorm, ple.queryNorm,
                                  ple.convolutionNorm, h.pleGated, h.pleConvolution, ps, rows);
     // Every sequence's rows after its history in one dispatch, by the step's
@@ -479,6 +481,13 @@ void Qwen4ExpTarget::prepareVerifyLane(uint32_t lane, uint64_t position, const Q
 }
 
 void Qwen4ExpTarget::startVerifyReads() { steps_.startVerifyReads(); }
+
+void Qwen4ExpTarget::addEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens, metal::MetalBuffer hidden,
+                                  uint32_t rows) const {
+  QwenTarget::addEmbedding(graph, std::move(tokens), hidden, rows);
+  if (weights_.embeddingLora.rank)
+    ops::ResidualLora::add(graph, weights_.embeddingLora, std::move(hidden), geometry_.hiddenSize, rows);
+}
 
 void Qwen4ExpTarget::addVerifyInput(metal::CommandGraph &graph, const QwenVerifyInput &input) const {
   steps_.addVerifyInput(graph, input);

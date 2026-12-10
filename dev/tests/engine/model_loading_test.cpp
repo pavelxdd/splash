@@ -1772,8 +1772,9 @@ void testSyntheticHeadLora(MetalBackend &backend, const std::filesystem::path &r
 }
 
 // A residual LoRA (model/ResidualLoraFiles.hpp) loads each update's down and
-// up as stored, bit for bit, into its layer's mixer or FFN, beside the
-// target's files; the other layers keep none.
+// up as stored, bit for bit, into the embedding or its layer's mixer, PLE or
+// FFN, beside the target's files; the other layers keep none. A PLE update of
+// another layer than the PLE layer is refused.
 void testSyntheticResidualLora(MetalBackend &backend, const std::filesystem::path &root) {
     constexpr uint64_t hidden = 2048;
     const auto bytes = [](uint64_t count, uint8_t seed) {
@@ -1782,29 +1783,50 @@ void testSyntheticResidualLora(MetalBackend &backend, const std::filesystem::pat
         return data;
     };
     const std::vector<uint8_t> mixerDown = bytes(2 * hidden, 1), mixerUp = bytes(hidden * 2, 3),
-                               ffnDown = bytes(hidden, 5), ffnUp = bytes(hidden, 7);
+                               ffnDown = bytes(hidden, 5), ffnUp = bytes(hidden, 7), pleDown = bytes(hidden, 9),
+                               pleUp = bytes(hidden, 11), embeddingDown = bytes(hidden, 13),
+                               embeddingUp = bytes(hidden, 15);
+    const uint32_t pleLayer = splash::model::kQwen4_35BLayout.pleLayer;
+    const std::string ple = "blk." + std::to_string(pleLayer) + ".ple.";
     splash::test::writeSyntheticShard(root / "residual_lora.safetensors",
                                       {{"blk.9.ffn.up", "F32", {hidden, 1}, ffnUp},
                                        {"blk.8.mixer.down", "F32", {2, hidden}, mixerDown},
                                        {"blk.9.ffn.down", "F32", {1, hidden}, ffnDown},
-                                       {"blk.8.mixer.up", "F32", {hidden, 2}, mixerUp}});
+                                       {"blk.8.mixer.up", "F32", {hidden, 2}, mixerUp},
+                                       {ple + "up", "F32", {hidden, 1}, pleUp},
+                                       {ple + "down", "F32", {1, hidden}, pleDown},
+                                       {"token_embd.up", "F32", {hidden, 1}, embeddingUp},
+                                       {"token_embd.down", "F32", {1, hidden}, embeddingDown}});
     splash::model::WeightImages images(backend, "sources");
     splash::model::Qwen4ExpWeights weights;
     weights.layout = splash::model::kQwen4_35BLayout;
     weights.layers.resize(weights.layout.layers);
     weights.files.resize(1);
     require(splash::model::residualLoraImageBytes(root, weights.layout) >=
-                mixerDown.size() + mixerUp.size() + ffnDown.size() + ffnUp.size(),
+                mixerDown.size() + mixerUp.size() + ffnDown.size() + ffnUp.size() + pleDown.size() + pleUp.size() +
+                    embeddingDown.size() + embeddingUp.size(),
             "a residual LoRA image holds less than its updates");
     splash::model::loadResidualLora(backend, images, root, weights);
     const auto holds = [](const MetalBuffer &buffer, const std::vector<uint8_t> &data) {
         return buffer.sizeBytes() == data.size() && std::memcmp(buffer.contents(), data.data(), data.size()) == 0;
     };
-    const auto &mixer = weights.layers[8].mixerLora, &ffn = weights.layers[9].ffnLora;
+    const auto &mixer = weights.layers[8].mixerLora, &ffn = weights.layers[9].ffnLora,
+               &plePart = weights.layers[pleLayer].pleLora, &embedding = weights.embeddingLora;
     require(mixer.rank == 2 && holds(mixer.down, mixerDown) && holds(mixer.up, mixerUp) && ffn.rank == 1 &&
-                holds(ffn.down, ffnDown) && holds(ffn.up, ffnUp) && !weights.layers[8].ffnLora.rank &&
-                !weights.layers[9].mixerLora.rank && !weights.layers[10].mixerLora.rank && weights.files.size() == 2,
-            "a residual LoRA did not load its updates as stored into their layers beside the target's files");
+                holds(ffn.down, ffnDown) && holds(ffn.up, ffnUp) && plePart.rank == 1 &&
+                holds(plePart.down, pleDown) && holds(plePart.up, pleUp) && embedding.rank == 1 &&
+                holds(embedding.down, embeddingDown) && holds(embedding.up, embeddingUp) &&
+                !weights.layers[8].ffnLora.rank && !weights.layers[9].mixerLora.rank &&
+                !weights.layers[10].mixerLora.rank && !weights.layers[8].pleLora.rank &&
+                !weights.layers[pleLayer].mixerLora.rank && weights.files.size() == 2,
+            "a residual LoRA did not load its updates as stored into their sites beside the target's files");
+    const std::filesystem::path other = root / "other-ple";
+    std::filesystem::create_directories(other);
+    splash::test::writeSyntheticShard(other / "residual_lora.safetensors",
+                                      {{"blk.8.ple.down", "F32", {1, hidden}, pleDown},
+                                       {"blk.8.ple.up", "F32", {hidden, 1}, pleUp}});
+    rejects([&] { (void)splash::model::residualLoraImageBytes(other, weights.layout); },
+            "not the target's PLE layer", "a residual LoRA's PLE update of another layer loaded");
 }
 
 // The same tensors as mlx-community's and unsloth's Qwen4-35B-A3B MLX

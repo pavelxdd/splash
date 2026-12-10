@@ -1084,15 +1084,20 @@ a folder of `residual_lora.safetensors`, whose F32 `blk.L.mixer.down`
 `[r, hidden]` and `blk.L.mixer.up` `[hidden, r]` update weight layer `L`'s
 mixer output and `blk.L.ffn.down` and `blk.L.ffn.up` its FFN's (routed
 experts and shared expert together), each `y += up (down y)` on the block's
-BF16 output before it joins the streams, a pass of a loop at a time. They
-load as one image (`residual-lora/adapter.bin`, 1.7 MB for 26 layers at
-rank 2).
+BF16 output before it joins the streams, a pass of a loop at a time.
+`blk.L.ple.down` and `blk.L.ple.up` update the PLE layer's value projection's
+output before its gate, and `token_embd.down` and `token_embd.up` each
+token's embedding row as the target gathers it. They load as one image
+(`residual-lora/adapter.bin`, 1.7 MB for 26 layers at rank 2).
 
 `dev/tools/residual_lora.py` converts a llama.cpp LoRA of a target's
 residual writers into one: `attn_output` or `ssm_out`, `ffn_down_shexp` and
 `ffn_down_exps`, as
 [Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)'s
-rank-2 abliteration ships them. Such an update of a writer `W` is
+rank-2 abliteration ships them, and `token_embd` and the PLE layer's
+`ple_value` besides, as
+[Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)'s
+rank-1 adapters edit every layer. Such an update of a writer `W` is
 `Q K Q^T W`: one span `Q` of directions the site's writers share, and the
 site's own `K`, so the routed experts need no update of their own. `Q` comes
 from the adapter's B; `K` from regressing the target GGUF's `Q^T W` on each

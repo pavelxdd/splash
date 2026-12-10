@@ -1462,10 +1462,11 @@ void testHeadLora(const std::filesystem::path &fixtures) {
           "head LoRA weights of another tensor were accepted");
 }
 
-// A residual LoRA of Qwen4-35B-A3B (withResidualLora): over a looped target
-// with a head LoRA too, and a source identity of its weights; tensors of
-// another name, layer, rank, format or of half an update, and a target of
-// another family, are refused.
+// A residual LoRA of Qwen4-35B-A3B (withResidualLora), of its embedding, PLE
+// layer and layers' mixers and FFNs: over a looped target with a head LoRA
+// too, and a source identity of its weights; tensors of another name, layer,
+// rank, format or of half an update, a PLE update of another layer, and a
+// target of another family, are refused.
 void testResidualLora(const std::filesystem::path &fixtures) {
   const std::filesystem::path family = fixtures / "qwen4-35b-a3b";
   const model::ModelDescriptor base = inspect(SourceModel{
@@ -1482,7 +1483,9 @@ void testResidualLora(const std::filesystem::path &fixtures) {
     test::writeSyntheticShard(adapter.path() / "residual_lora.safetensors", tensors);
     return model::withResidualLora(base, adapter.path());
   };
-  const model::ModelDescriptor updated = weights({update("8", "mixer", 2), update("8", "ffn", 2), update("39", "ffn", 2)});
+  const model::ModelDescriptor updated =
+      weights({update("8", "mixer", 2), update("8", "ffn", 2), update("39", "ffn", 2), update("1", "ple", 1),
+               {{"token_embd.down", "F32", {1, 2048}}, {"token_embd.up", "F32", {2048, 1}}}});
   require(updated.valid() && updated.residualLora == adapter.path() && !base.residualLora &&
               updated.sourceIdentity != base.sourceIdentity,
           "a residual LoRA over Qwen4-35B-A3B made another descriptor");
@@ -1506,9 +1509,10 @@ void testResidualLora(const std::filesystem::path &fixtures) {
   half.pop_back();
   for (const auto &[updates, error] :
        std::initializer_list<std::pair<std::vector<std::vector<test::SyntheticTensor>>, std::string_view>>{
-           {{update("8", "attn_output", 2)}, "of no layer's mixer or FFN"},
-           {{{{"output.weight", "F32", {2, 2048}}}}, "of no layer's mixer or FFN"},
+           {{update("8", "attn_output", 2)}, "of no embedding, mixer, PLE or FFN"},
+           {{{{"output.weight", "F32", {2, 2048}}}}, "of no embedding, mixer, PLE or FFN"},
            {{update("40", "ffn", 2)}, "updates layer 40 of a target of 40"},
+           {{update("8", "ple", 1)}, "the PLE of layer 8, not the target's PLE layer"},
            {{half}, "holds one of blk.8.mixer.down and up"},
            {{update("8", "mixer", RESIDUAL_LORA_MAXIMUM_RANK + 1)}, "are not [r, 2048] and [2048, r]"},
            {{update("8", "mixer", 2, "BF16")}, "tensors are not F32"},

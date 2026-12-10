@@ -8,6 +8,8 @@
 #include "model/SafetensorsCheckpoint.hpp"
 #include "ops/ResidualLora.hpp"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <map>
 #include <memory>
@@ -18,14 +20,30 @@
 namespace splash::model {
 namespace {
 
-enum class Site : uint8_t { Mixer, Ffn };
+// The embedding's rows, or a layer's mixer output, PLE value projection or
+// FFN output.
+enum class Site : uint8_t { Embedding, Mixer, Ple, Ffn };
 
-// A layer's update of one site's output, of `rank`.
+// An update of one site's output, of `rank`; the embedding's of layer 0.
 struct Update final {
   uint32_t layer = 0;
   Site site = Site::Mixer;
   uint32_t rank = 0;
 };
+
+constexpr std::string_view siteName(Site site) {
+  switch (site) {
+  case Site::Embedding:
+    return "token_embd.";
+  case Site::Mixer:
+    return ".mixer.";
+  case Site::Ple:
+    return ".ple.";
+  case Site::Ffn:
+    return ".ffn.";
+  }
+  return {};
+}
 
 struct Planned final {
   explicit Planned(const std::filesystem::path &directory) : checkpoint(directory) {}
@@ -35,33 +53,45 @@ struct Planned final {
 };
 
 std::string tensorName(const Update &update, std::string_view half) {
-  return "blk." + std::to_string(update.layer) + (update.site == Site::Mixer ? ".mixer." : ".ffn.") +
-         std::string(half);
+  const std::string site(siteName(update.site));
+  if (update.site == Site::Embedding) return site + std::string(half);
+  return "blk." + std::to_string(update.layer) + site + std::string(half);
 }
 
-// The updates the checkpoint holds, in layer and then site order, each of a
-// down and an up of `hidden` values; and its image: each update's down, then
-// its up, copied as stored.
+// The updates the checkpoint holds, the embedding's and then in layer and
+// site order, each of a down and an up of `hidden` values; and its image:
+// each update's down, then its up, copied as stored.
 std::vector<Update> planUpdates(const SafetensorsCheckpoint &checkpoint, const Qwen4ExpLayout &layout,
                                 gguf::ImageBuilder &image) {
   const uint32_t hidden = layout.hiddenSize, layers = layout.loop().weightLayers;
   std::map<std::pair<uint32_t, Site>, uint32_t> halves;
   for (const std::string &name : checkpoint.names("")) {
     const auto refuse = [&] {
-      throw WeightStoreError("the residual LoRA holds a tensor of no layer's mixer or FFN: " + name);
+      throw WeightStoreError("the residual LoRA holds a tensor of no embedding, mixer, PLE or FFN: " + name);
     };
+    const auto half = [](std::string_view tail, std::string_view site) {
+      return tail.starts_with(site) && (tail.substr(site.size()) == "down" || tail.substr(site.size()) == "up");
+    };
+    if (half(name, siteName(Site::Embedding))) {
+      ++halves[{0, Site::Embedding}];
+      continue;
+    }
     if (!name.starts_with("blk.")) refuse();
     uint32_t layer = 0;
     const char *begin = name.data() + 4, *end = name.data() + name.size();
     const auto [rest, error] = std::from_chars(begin, end, layer);
     if (error != std::errc{} || rest == begin) refuse();
     const std::string_view tail(rest, end);
-    const Site site = tail.starts_with(".mixer.") ? Site::Mixer : Site::Ffn;
-    if (tail != ".mixer.down" && tail != ".mixer.up" && tail != ".ffn.down" && tail != ".ffn.up") refuse();
+    static constexpr std::array kLayerSites{Site::Mixer, Site::Ple, Site::Ffn};
+    const auto site = std::ranges::find_if(kLayerSites, [&](Site each) { return half(tail, siteName(each)); });
+    if (site == kLayerSites.end()) refuse();
     if (layer >= layers)
       throw WeightStoreError("the residual LoRA updates layer " + std::to_string(layer) + " of a target of " +
                              std::to_string(layers));
-    ++halves[{layer, site}];
+    if (*site == Site::Ple && (!layout.pleWidth() || layer != layout.pleLayer))
+      throw WeightStoreError("the residual LoRA updates the PLE of layer " + std::to_string(layer) +
+                             ", not the target's PLE layer");
+    ++halves[{layer, *site}];
   }
   std::vector<Update> updates;
   for (const auto &[key, count] : halves) {
@@ -107,7 +137,10 @@ void loadResidualLora(metal::MetalBackend &backend, WeightImages &images, const 
   const uint64_t hidden = weights.layout.hiddenSize;
   for (const Update &update : planned->updates) {
     Qwen4ExpLayerWeights &layer = weights.layers.at(update.layer);
-    ops::ResidualLoraWeights &target = update.site == Site::Mixer ? layer.mixerLora : layer.ffnLora;
+    ops::ResidualLoraWeights &target = update.site == Site::Embedding ? weights.embeddingLora
+                                       : update.site == Site::Mixer   ? layer.mixerLora
+                                       : update.site == Site::Ple     ? layer.pleLora
+                                                                      : layer.ffnLora;
     target.down = file.section(update.rank * hidden * sizeof(float), "residual-lora-down");
     target.up = file.section(update.rank * hidden * sizeof(float), "residual-lora-up");
     target.rank = update.rank;
