@@ -3,6 +3,7 @@
 #include "model/ExpertStore.hpp"
 #include "model/GgufTarget.hpp"
 #include "model/HeadLoraFiles.hpp"
+#include "model/ResidualLoraFiles.hpp"
 #include "model/QwenState.hpp"
 #include "model/QwenTargetLoader.hpp"
 #include "model/SafetensorsTarget.hpp"
@@ -166,6 +167,8 @@ LoadedModel loadModel(metal::MetalBackend &backend,
           loadHeadLora(backend, images, *adapter, layout.vocabularySize, layout.hiddenSize, weights);
         },
         result.descriptor.target, result.target);
+  if (const auto &adapter = result.descriptor.residualLora)
+    loadResidualLora(backend, images, *adapter, std::get<Qwen4ExpWeights>(result.target));
   result.draft = loadDFlashDraftWeights(backend, draft, result.descriptor.draft);
   result.vision = loadVisionWeights(backend, images, vision.get());
 

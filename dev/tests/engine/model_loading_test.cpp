@@ -10,6 +10,7 @@
 #include "model/GgufImage.hpp"
 #include "model/GgufImageLayout.hpp"
 #include "model/HeadLoraFiles.hpp"
+#include "model/ResidualLoraFiles.hpp"
 #include "model/QwenTarget.hpp"
 #include "model/GgufPreparation.hpp"
 #include "model/ModelFactory.hpp"
@@ -1770,6 +1771,42 @@ void testSyntheticHeadLora(MetalBackend &backend, const std::filesystem::path &r
         "is not [301, 5]", "a head LoRA adapter of another vocabulary loaded");
 }
 
+// A residual LoRA (model/ResidualLoraFiles.hpp) loads each update's down and
+// up as stored, bit for bit, into its layer's mixer or FFN, beside the
+// target's files; the other layers keep none.
+void testSyntheticResidualLora(MetalBackend &backend, const std::filesystem::path &root) {
+    constexpr uint64_t hidden = 2048;
+    const auto bytes = [](uint64_t count, uint8_t seed) {
+        std::vector<uint8_t> data(count * 4);
+        for (uint64_t i = 0; i < data.size(); ++i) data[i] = static_cast<uint8_t>(i * 31 + seed);
+        return data;
+    };
+    const std::vector<uint8_t> mixerDown = bytes(2 * hidden, 1), mixerUp = bytes(hidden * 2, 3),
+                               ffnDown = bytes(hidden, 5), ffnUp = bytes(hidden, 7);
+    splash::test::writeSyntheticShard(root / "residual_lora.safetensors",
+                                      {{"blk.9.ffn.up", "F32", {hidden, 1}, ffnUp},
+                                       {"blk.8.mixer.down", "F32", {2, hidden}, mixerDown},
+                                       {"blk.9.ffn.down", "F32", {1, hidden}, ffnDown},
+                                       {"blk.8.mixer.up", "F32", {hidden, 2}, mixerUp}});
+    splash::model::WeightImages images(backend, "sources");
+    splash::model::Qwen4ExpWeights weights;
+    weights.layout = splash::model::kQwen4_35BLayout;
+    weights.layers.resize(weights.layout.layers);
+    weights.files.resize(1);
+    require(splash::model::residualLoraImageBytes(root, weights.layout) >=
+                mixerDown.size() + mixerUp.size() + ffnDown.size() + ffnUp.size(),
+            "a residual LoRA image holds less than its updates");
+    splash::model::loadResidualLora(backend, images, root, weights);
+    const auto holds = [](const MetalBuffer &buffer, const std::vector<uint8_t> &data) {
+        return buffer.sizeBytes() == data.size() && std::memcmp(buffer.contents(), data.data(), data.size()) == 0;
+    };
+    const auto &mixer = weights.layers[8].mixerLora, &ffn = weights.layers[9].ffnLora;
+    require(mixer.rank == 2 && holds(mixer.down, mixerDown) && holds(mixer.up, mixerUp) && ffn.rank == 1 &&
+                holds(ffn.down, ffnDown) && holds(ffn.up, ffnUp) && !weights.layers[8].ffnLora.rank &&
+                !weights.layers[9].mixerLora.rank && !weights.layers[10].mixerLora.rank && weights.files.size() == 2,
+            "a residual LoRA did not load its updates as stored into their layers beside the target's files");
+}
+
 // The same tensors as mlx-community's and unsloth's Qwen4-35B-A3B MLX
 // conversions lay them out: mlx-lm's names (model.*, lm_head); each
 // injecting mix's injection rows after its down projection's in
@@ -1960,6 +1997,7 @@ int main(int argc, const char *argv[]) {
         testSyntheticQwen4MlxCommunity(production, temporary.path() / "qwen4-mlx-community");
         testSyntheticLoopAdapter(production, temporary.path() / "loop-adapter");
         testSyntheticHeadLora(production, temporary.path() / "head-lora");
+        testSyntheticResidualLora(production, temporary.path() / "residual-lora");
         for (const auto checkpoint : {splash::test::FloatCheckpoint::ModelOptimizer,
                                       splash::test::FloatCheckpoint::CompressedTensors}) {
             const std::string at = checkpoint == splash::test::FloatCheckpoint::ModelOptimizer ? "model-optimizer"

@@ -2,6 +2,7 @@
 #include "GgufImage.hpp"
 #include "GgufTarget.hpp"
 #include "HeadLoraFiles.hpp"
+#include "ResidualLoraFiles.hpp"
 #include "SafetensorsImage.hpp"
 #include "SafetensorsTarget.hpp"
 #include "VisionLoader.hpp"
@@ -1261,6 +1262,16 @@ ModelDescriptor withHeadLora(ModelDescriptor model, const std::filesystem::path 
         weightDigest(model.sourceIdentity + "\nhead lora\n" + configDigest + "\n" + weightsDigest);
     return model;
   }
+}
+
+ModelDescriptor withResidualLora(ModelDescriptor model, const std::filesystem::path &adapter) {
+  const auto *layout = std::get_if<Qwen4ExpLayout>(&model.target);
+  if (!layout) throw std::invalid_argument("a residual LoRA updates a Qwen4 target alone");
+  static_cast<void>(residualLoraImageBytes(adapter, *layout));
+  const std::string weightsDigest = fileDigest(adapter / kResidualLoraWeights, "residual LoRA weights");
+  model.residualLora = adapter;
+  model.sourceIdentity = weightDigest(model.sourceIdentity + "\nresidual lora\n" + weightsDigest);
+  return model;
 }
 
 std::vector<FamilyFacts> familyFacts() {

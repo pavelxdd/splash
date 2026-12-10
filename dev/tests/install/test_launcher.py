@@ -677,6 +677,7 @@ class LauncherTests(unittest.TestCase):
             "--chat-template-file",
             "--loop-pullback",
             "--lm-head-lora",
+            "--residual-lora",
             "--reasoning-effort",
             "--ple-file-cache",
         }

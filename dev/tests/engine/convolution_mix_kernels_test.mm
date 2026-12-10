@@ -32,18 +32,23 @@
 //   paths against each other;
 // - the logit finish's softcap and padding rows;
 // - a head's LoRA update (kernels/shared/head_lora.metal) of 1 to past a
-//   block of rows, at ranks 1, 37 and 64, and the heads it refuses.
+//   block of rows, at ranks 1, 37 and 64, and the heads it refuses;
+// - a residual LoRA's update (kernels/shared/residual_lora.metal) in place,
+//   of rows of a threadgroup's values and past them, at ranks 1, 2 and the
+//   maximum, and the ranks it refuses.
 #include "ChainRows.hpp"
 #include "message_gate_reference.h"
 #include "../../../runtime/metal/CommandGraph.hpp"
 #include "../../../runtime/metal/MetalBackend.hpp"
 #include "../../../runtime/metal/abi/HeadLora.h"
+#include "../../../runtime/metal/abi/ResidualLora.h"
 #include "../../../runtime/ops/BlockResidualMix.hpp"
 #include "../../../runtime/ops/HeadLora.hpp"
 #include "../../../runtime/ops/LogitFinish.hpp"
 #include "../../../runtime/ops/MessageGate.hpp"
 #include "../../../runtime/ops/MoE.hpp"
 #include "../../../runtime/ops/Normalization.hpp"
+#include "../../../runtime/ops/ResidualLora.hpp"
 #include "../../../runtime/ops/ShortConvolution.hpp"
 #include "ops/LaneRows.hpp"
 
@@ -1700,6 +1705,50 @@ void headLoraRefusalTest(MetalBackend &backend) {
         "head LoRA: a rank of 0 or past 64 and a hidden of a part of 64 inputs refused");
 }
 
+// A residual LoRA's update of `rows` bf16 rows of `hidden` values in place,
+// rounded once to bf16, against fp64 of the same bf16 inputs.
+void residualLoraTest(MetalBackend &backend, uint32_t rows, uint32_t hidden, uint32_t rank) {
+  std::mt19937 rng(rows * 977 + hidden * 7 + rank);
+  const auto y = bf16Values(randoms(rng, size_t{rows} * hidden, 1.0f));
+  const auto down = randoms(rng, size_t{rank} * hidden, 1.0f / std::sqrt(float(hidden)));
+  const auto up = randoms(rng, size_t{hidden} * rank, 0.5f);
+  const MetalBuffer branch = upload(backend, bf16s(y));
+  const ops::ResidualLoraWeights weights{upload(backend, down), upload(backend, up), rank};
+  CommandGraph graph;
+  ops::ResidualLora::add(graph, weights, branch, hidden, rows);
+  run(backend, graph);
+  const auto got = download<uint16_t>(branch, size_t{rows} * hidden);
+  bool ok = true;
+  for (uint32_t r = 0; r < rows; ++r) {
+    std::vector<double> t(rank);
+    for (uint32_t k = 0; k < rank; ++k)
+      for (uint32_t c = 0; c < hidden; ++c) t[k] += double(down[size_t{k} * hidden + c]) * y[size_t{r} * hidden + c];
+    for (uint32_t c = 0; c < hidden; ++c) {
+      double want = y[size_t{r} * hidden + c];
+      for (uint32_t k = 0; k < rank; ++k) want += double(up[size_t{c} * rank + k]) * t[k];
+      ok &= closeBf16(f32(got[size_t{r} * hidden + c]), want);
+    }
+  }
+  check(ok, "residual LoRA: y + up (down y), " + std::to_string(rows) + " rows of " + std::to_string(hidden) +
+                " at rank " + std::to_string(rank));
+}
+
+// Ranks the kernel does not take are refused.
+void residualLoraRefusalTest(MetalBackend &backend) {
+  const auto refused = [&](uint32_t hidden, uint32_t rank) {
+    const ops::ResidualLoraWeights weights{scratch(backend, 1 << 20), scratch(backend, 1 << 20), rank};
+    CommandGraph graph;
+    try {
+      ops::ResidualLora::add(graph, weights, scratch(backend, 1 << 20), hidden, 1);
+    } catch (const std::invalid_argument &) {
+      return true;
+    }
+    return false;
+  };
+  check(refused(2048, 0) && refused(2048, RESIDUAL_LORA_MAXIMUM_RANK + 1) && refused(0, 2) && !refused(2048, 2),
+        "residual LoRA: a rank of 0 or past the maximum and no values refused");
+}
+
 } // namespace
 
 int main(int argc, const char *argv[]) {
@@ -1776,6 +1825,10 @@ int main(int argc, const char *argv[]) {
       headLoraTest(backend, 16, HEAD_LORA_MAXIMUM_RANK);
       headLoraTest(backend, 1, 1);
       headLoraRefusalTest(backend);
+      for (const uint32_t rows : {1u, 5u}) residualLoraTest(backend, rows, 2048, 2);
+      residualLoraTest(backend, 3, 300, 1);
+      residualLoraTest(backend, 2, 2048, RESIDUAL_LORA_MAXIMUM_RANK);
+      residualLoraRefusalTest(backend);
     } catch (const std::exception &error) {
       std::cerr << "convolution and mix kernel test error: " << error.what() << '\n';
       return 1;

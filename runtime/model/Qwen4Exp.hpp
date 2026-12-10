@@ -30,6 +30,7 @@
 #include "metal/abi/RoPE.h"
 #include "ops/MoE.hpp"
 #include "ops/Normalization.hpp"
+#include "ops/ResidualLora.hpp"
 
 #include <algorithm>
 #include <array>
@@ -328,6 +329,10 @@ struct Qwen4ExpLayerWeights final {
   Qwen4HyperWeights ffnHyper;
   ops::BlockMoeWeights ffn;
   std::optional<Qwen4PleWeights> ple;
+  // Updates of the mixer's and the FFN's outputs (--residual-lora,
+  // model/ResidualLoraFiles.hpp), rank 0 for none.
+  ops::ResidualLoraWeights mixerLora;
+  ops::ResidualLoraWeights ffnLora;
 };
 
 struct Qwen4ExpWeights final : QwenTargetWeightsBase {

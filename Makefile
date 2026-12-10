@@ -278,6 +278,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/ops/MessageGate.cpp \
 	runtime/ops/LogitFinish.cpp \
 	runtime/ops/HeadLora.cpp \
+	runtime/ops/ResidualLora.cpp \
 	runtime/ops/RelativeAttention.cpp \
 	runtime/ops/BlockIndexer.cpp \
 	runtime/ops/PagedAttention.cpp \
@@ -337,6 +338,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/model/Qwen4Exp.cpp \
 	runtime/model/Qwen4Loop.cpp \
 	runtime/model/HeadLoraFiles.cpp \
+	runtime/model/ResidualLoraFiles.cpp \
 	runtime/model/Qwen4Steps.cpp \
 	runtime/model/Qwen4ExpTarget.cpp \
 	runtime/model/Flint.cpp \

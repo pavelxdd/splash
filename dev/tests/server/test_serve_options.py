@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,6 +26,11 @@ PARSERS = ((api.parse_args, SERVER_ARGS), (launcher.parse_args, LAUNCHER_ARGS))
 LOOP_ADAPTER = Path(__file__).resolve().parents[1] / "fixtures" / "loop-adapter"
 # LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA's peft/adapter_config.json.
 HEAD_LORA = Path(__file__).resolve().parents[1] / "fixtures" / "head-lora"
+# A residual LoRA's folder: the option reads no more than that its weights
+# are there.
+RESIDUAL_LORA_FOLDER = tempfile.TemporaryDirectory(prefix="splash-residual-lora-")
+RESIDUAL_LORA = Path(RESIDUAL_LORA_FOLDER.name)
+(RESIDUAL_LORA / "residual_lora.safetensors").touch()
 
 
 def values(flag, accepted, refused, repeatable=False):
@@ -165,6 +171,11 @@ OPTIONS = {
         "--lm-head-lora",
         {str(HEAD_LORA): HEAD_LORA},
         ("", " ", str(LOOP_ADAPTER)),
+    ),
+    "--residual-lora": values(
+        "--residual-lora",
+        {str(RESIDUAL_LORA): RESIDUAL_LORA},
+        ("", " ", str(HEAD_LORA)),
     ),
     "--weights": values(
         "--weights",

@@ -15,6 +15,7 @@
 #include "TestDrafts.hpp"
 #include "TestFiles.hpp"
 #include "TestModel.hpp"
+#include "metal/abi/ResidualLora.h"
 #include "model/ModelDescriptor.hpp"
 #include "model/RopeScaling.hpp"
 #include "model/WeightStore.hpp"
@@ -1461,6 +1462,65 @@ void testHeadLora(const std::filesystem::path &fixtures) {
           "head LoRA weights of another tensor were accepted");
 }
 
+// A residual LoRA of Qwen4-35B-A3B (withResidualLora): over a looped target
+// with a head LoRA too, and a source identity of its weights; tensors of
+// another name, layer, rank, format or of half an update, and a target of
+// another family, are refused.
+void testResidualLora(const std::filesystem::path &fixtures) {
+  const std::filesystem::path family = fixtures / "qwen4-35b-a3b";
+  const model::ModelDescriptor base = inspect(SourceModel{
+      R"({"version":1,"model":"community/qwen4","target_format":"mlx-affine","vision_format":"none"})",
+      text(family / "mlx-config.json"), text(family / "draft" / "config.json")});
+  const test::TemporaryDirectory adapter("splash-residual-lora");
+  const auto update = [](std::string layer, std::string site, uint64_t rank, std::string dtype = "F32") {
+    return std::vector<test::SyntheticTensor>{{"blk." + layer + "." + site + ".down", dtype, {rank, 2048}},
+                                              {"blk." + layer + "." + site + ".up", dtype, {2048, rank}}};
+  };
+  const auto weights = [&](std::vector<std::vector<test::SyntheticTensor>> updates) {
+    std::vector<test::SyntheticTensor> tensors;
+    for (auto &each : updates) tensors.insert(tensors.end(), each.begin(), each.end());
+    test::writeSyntheticShard(adapter.path() / "residual_lora.safetensors", tensors);
+    return model::withResidualLora(base, adapter.path());
+  };
+  const model::ModelDescriptor updated = weights({update("8", "mixer", 2), update("8", "ffn", 2), update("39", "ffn", 2)});
+  require(updated.valid() && updated.residualLora == adapter.path() && !base.residualLora &&
+              updated.sourceIdentity != base.sourceIdentity,
+          "a residual LoRA over Qwen4-35B-A3B made another descriptor");
+  const model::ModelDescriptor other = weights({update("8", "mixer", 2), update("8", "ffn", 2), update("38", "ffn", 2)});
+  require(other.sourceIdentity != updated.sourceIdentity, "residual LoRAs of other weights made one identity");
+  const test::TemporaryDirectory loop("splash-residual-lora-loop");
+  test::writeFile(loop.path() / "loop_adapter_mlx.json", kLoopManifest);
+  test::writeFile(loop.path() / "loop_adapter_mlx.safetensors", "weights");
+  const test::TemporaryDirectory head("splash-residual-lora-head");
+  test::writeSyntheticShard(head.path() / "adapter_model.safetensors",
+                            {{"base_model.model.lm_head.lora_A.weight", "BF16", {37, 2048}},
+                             {"base_model.model.lm_head.lora_B.weight", "BF16", {248320, 37}}});
+  test::writeFile(head.path() / "adapter_config.json", kHeadLoraConfig);
+  const model::ModelDescriptor looped =
+      model::withHeadLora(model::withLoopAdapter(base, loop.path()), head.path());
+  const model::ModelDescriptor all = model::withResidualLora(looped, adapter.path());
+  require(all.valid() && all.loopAdapter && all.headLora && all.residualLora &&
+              all.sourceIdentity != looped.sourceIdentity,
+          "a residual LoRA over a looped target with a head LoRA made no descriptor of all three");
+  auto half = update("8", "mixer", 2);
+  half.pop_back();
+  for (const auto &[updates, error] :
+       std::initializer_list<std::pair<std::vector<std::vector<test::SyntheticTensor>>, std::string_view>>{
+           {{update("8", "attn_output", 2)}, "of no layer's mixer or FFN"},
+           {{{{"output.weight", "F32", {2, 2048}}}}, "of no layer's mixer or FFN"},
+           {{update("40", "ffn", 2)}, "updates layer 40 of a target of 40"},
+           {{half}, "holds one of blk.8.mixer.down and up"},
+           {{update("8", "mixer", RESIDUAL_LORA_MAXIMUM_RANK + 1)}, "are not [r, 2048] and [2048, r]"},
+           {{update("8", "mixer", 2, "BF16")}, "tensors are not F32"},
+           {{}, "updates no layer"}})
+    rejects([&] { static_cast<void>(weights(updates)); }, error,
+            "a residual LoRA refused for " + std::string(error) + " was accepted");
+  weights({update("8", "mixer", 2)});
+  const model::ModelDescriptor dense = inspect(mlxModel(fixtures, "qwen3.8-27b"));
+  rejects([&] { static_cast<void>(model::withResidualLora(dense, adapter.path())); }, "a Qwen4 target alone",
+          "a residual LoRA over Qwen3.8-27B was accepted");
+}
+
 void testAttentionHistoryTokens() {
   // Dense full-attention targets read every token in history.
   require(model::Qwen3_8Layout{}.attentionHistoryTokens(512) == 512 &&
@@ -1502,11 +1562,12 @@ int main(int argc, char **argv) {
     testNextLayerMix(argv[1]);
     testLoopAdapter(argv[1]);
     testHeadLora(argv[1]);
+    testResidualLora(argv[1]);
     testDraftHeads(argv[1]);
     testAttentionHistoryTokens();
     std::cout << "model configuration: every family, sources, one rule per value, quantization, vision, pruned "
                  "experts, the installer's check, YaRN, Flint, Inkling-2-Mini, the next layer's mix, loop adapters, "
-                 "head LoRA adapters, draft heads, attention history PASS\n";
+                 "head and residual LoRA adapters, draft heads, attention history PASS\n";
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

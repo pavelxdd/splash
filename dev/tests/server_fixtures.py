@@ -980,6 +980,7 @@ def main_args(**overrides):
             "loop_adapter": None,
             "loop_pullback": None,
             "lm_head_lora": None,
+            "residual_lora": None,
             "verify_rows": "auto",
             "max_image_pixels": images.MAX_PIXELS,
             "request_timeout": None,

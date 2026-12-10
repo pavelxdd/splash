@@ -82,6 +82,9 @@ struct ModelDescriptor final {
   // A LoRA adapter of the target's head (withHeadLora), which updates its
   // logits.
   std::optional<HeadLoraAdapter> headLora;
+  // The folder of a residual LoRA of a Qwen4 target (withResidualLora),
+  // which updates its layers' mixer and FFN outputs.
+  std::optional<std::filesystem::path> residualLora;
 
   // A model installed with --language-only has no vision tower: it loads no
   // vision weights and serves no image requests.
@@ -145,6 +148,11 @@ inspectModelRoot(const std::filesystem::path &root);
 // modules saved whole), a rank past ops::HeadLora's, and WeightStoreError
 // for weights that do not match it or the target's head.
 [[nodiscard]] ModelDescriptor withHeadLora(ModelDescriptor model, const std::filesystem::path &adapter);
+// `model` with the residual LoRA in `adapter` (model/ResidualLoraFiles.hpp),
+// and a source identity of its weights too. std::invalid_argument for a
+// target of another family than Qwen4's, and WeightStoreError for weights
+// that do not match its layout.
+[[nodiscard]] ModelDescriptor withResidualLora(ModelDescriptor model, const std::filesystem::path &adapter);
 
 // What a family's layout gives the options a start takes, which the
 // installer reports to the app (the engine's families command): whether its

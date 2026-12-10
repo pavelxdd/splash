@@ -272,6 +272,15 @@ def parse_lm_head_lora(value):
     return path
 
 
+def parse_residual_lora(value):
+    path = Path(value).expanduser().absolute()
+    if not value.strip() or not (path / "residual_lora.safetensors").is_file():
+        raise argparse.ArgumentTypeError(
+            "must name a folder holding residual_lora.safetensors"
+        )
+    return path
+
+
 def parse_chat_template_file(value):
     if not value.strip():
         raise argparse.ArgumentTypeError("must name a Jinja chat template file")
@@ -1155,6 +1164,22 @@ SERVE_OPTIONS = (
             "(default: none)",
         ),
         engine=EngineArgument("--lm-head-lora"),
+    ),
+    ServeOption(
+        "--residual-lora",
+        "requests",
+        dict(
+            type=parse_residual_lora,
+            default=None,
+            metavar="DIRECTORY",
+            help="a Qwen4 target's residual LoRA, the folder "
+            "dev/tools/residual_lora.py converts a llama.cpp LoRA of its "
+            "layers' mixer and FFN output projections into (an abliteration "
+            "such as SC117/Qwen4-35B-A3B-abliterated-UD-GGUF's), which "
+            "updates those layers' outputs; the draft runs without it "
+            "(default: none)",
+        ),
+        engine=EngineArgument("--residual-lora"),
     ),
     ServeOption(
         "--verify-rows",

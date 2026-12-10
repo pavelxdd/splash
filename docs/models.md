@@ -1077,6 +1077,40 @@ a bias, rank or alpha patterns, modules saved whole or trainable tokens, a
 rank past 64, and weights of another rank, vocabulary or hidden size than the
 target's head, are refused. It combines with `--loop-adapter`.
 
+## Residual LoRA adapters
+
+`--residual-lora DIRECTORY` updates a Qwen4 target's layers' block outputs:
+a folder of `residual_lora.safetensors`, whose F32 `blk.L.mixer.down`
+`[r, hidden]` and `blk.L.mixer.up` `[hidden, r]` update weight layer `L`'s
+mixer output and `blk.L.ffn.down` and `blk.L.ffn.up` its FFN's (routed
+experts and shared expert together), each `y += up (down y)` on the block's
+BF16 output before it joins the streams, a pass of a loop at a time. They
+load as one image (`residual-lora/adapter.bin`, 1.7 MB for 26 layers at
+rank 2).
+
+`dev/tools/residual_lora.py` converts a llama.cpp LoRA of a target's
+residual writers into one: `attn_output` or `ssm_out`, `ffn_down_shexp` and
+`ffn_down_exps`, as
+[Qwen4-35B-A3B-abliterated-UD-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF)'s
+rank-2 abliteration ships them. Such an update of a writer `W` is
+`Q K Q^T W`: one span `Q` of directions the site's writers share, and the
+site's own `K`, so the routed experts need no update of their own. `Q` comes
+from the adapter's B; `K` from regressing the target GGUF's `Q^T W` on each
+writer's update, so the tool reads the GGUF the adapter is for:
+
+    uv run --with gguf --with numpy python dev/tools/residual_lora.py \
+        ADAPTER.gguf OUT_DIR MODEL-00001-of-00002.gguf MODEL-00002-of-00002.gguf
+
+It refuses an adapter of other tensors, of B outside one span a site, or
+whose writers' updates one `K` does not fit, and prints each site's `K` and
+fit (that abliteration's: `K` near `diag(-1.75, -1.5)`, within 2% of every
+update, the target's quantization). `--scale` scales the update, as
+llama.cpp's `--lora-scaled` does.
+
+The draft runs without it. The adapter's weights count in the model's
+identity, so the model without it reuses none of its cached prefixes. It
+combines with `--loop-adapter` and `--lm-head-lora`.
+
 ## Vision
 
 Vision comes from the target repository: MLX's `vision_tower.*` tensors (or

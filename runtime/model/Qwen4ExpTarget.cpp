@@ -10,6 +10,7 @@
 #include "ops/HyperConnection.hpp"
 #include "ops/NgramEmbedding.hpp"
 #include "ops/PageStorage.hpp"
+#include "ops/ResidualLora.hpp"
 #include "ops/RowCopy.hpp"
 
 #include <algorithm>
@@ -278,6 +279,8 @@ void Qwen4ExpTarget::addPrefillLayer(PrefillStep &step, uint32_t index) const {
                           step.decode ? addDecodeQsa(step, *layer.indexer) : addPrefillQsa(step, *layer.indexer));
       },
       layer.mixer);
+  if (layer.mixerLora.rank)
+    ops::ResidualLora::add(step.graph, layer.mixerLora, h.branch, geometry_.hiddenSize, rows);
   addMix(step, layer.ffnHyper, b.normalized, true);
   ops::MoE::addRouting(step.graph, step.ffn, layer.ffn, *step.moe);
 }
@@ -352,6 +355,8 @@ const ops::BlockMoeWeights *Qwen4ExpTarget::moe(uint32_t index) const { return &
 void Qwen4ExpTarget::addPrefillExperts(PrefillStep &step, uint32_t index) const {
   const Qwen4Scratch &h = step.scratch;
   ops::MoE::addRouted(step.graph, step.ffn, applications_[index]->ffn, *step.moe);
+  if (const ops::ResidualLoraWeights &lora = applications_[index]->ffnLora; lora.rank)
+    ops::ResidualLora::add(step.graph, lora, h.branch, geometry_.hiddenSize, step.rows);
   if (!defersCombine(step, index))
     ops::HyperConnection::addCombine(step.graph, h.streams, h.branch, h.weights, hyperShape(geometry_), step.rows);
   // The draft reads a decode step's every row of the layers it captures: the
